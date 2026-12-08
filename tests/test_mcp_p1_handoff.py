@@ -473,5 +473,7 @@ def test_package_material_acceptance_on_source_stdio(business, monkeypatch):
         env=dict(os.environ, PERSONAL_MANAGEMENT_NO_TRAY='1'))
     result = asyncio.run(module.verify_frozen_mcp_material_continuation(client, params))
     assert result['passed'] and len(result['batch_transport']) == 2
+    backups = asyncio.run(module.verify_frozen_backup(client, params))
+    assert backups['snapshots'] == 2 and backups['second_copied_bytes'] == 0
     assert all(item['complete_original'] and item['restart_replay'] and item['idempotent_batch_save']
                for item in result['batch_transport'])

@@ -35,23 +35,7 @@ INSTRUCTIONS = (
     "身份由 Codex 调用上下文提供，不能指定其他会话。受管事项只返回候选，由用户在软件确认。"
 )
 
-QueryName = Literal[
-    "upgrade_cleanup_preview",
-    "storage_files","storage_file_preview","storage_cache","storage_residuals",
-    "original_status",
-    "backup_manifest", "verify_backup", "preview_backup_prune",
-    "original_review", "academic_terms", "academic_preview", "entity_links", "conversation_targets",
-    "codex_connection", "timetables", "timetable_week",
-    "skills", "habits_overview", "dashboard",
-    "recovery_summary",
-    "daily_tasks", "task_pool", "actual_feedback", "preview_task_batch",
-    "recurring_rules", "preview_recurring", "codex_models",
-    "sources", "source_content", "conversation", "library_folder", "library_destinations",
-    "daily_review", "weekly_review", "review_preferences", "object_workspace", "workspace_tasks", "open_resource", "operation",
-    "state", "capabilities", "list", "get", "changes", "today", "plan_context",
-    "review", "jobs", "job", "settings", "receipt", "diagnostics", "warnings",
-    "learning_summary", "assessment_summary", "collection_summary", "project_summary", "coverage_gaps",
-]
+QueryName = Literal[PageQuery, "state", "settings", "capabilities"]
 CommandName = Literal[
     "storage_file","clear_material_cache","clean_residual","rehearse_backup",
     "resolve_original",

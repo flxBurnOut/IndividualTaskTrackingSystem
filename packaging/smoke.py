@@ -395,6 +395,7 @@ async def verify_frozen_mcp_material_continuation(client, params):
 
 async def verify_frozen_backup(client, params):
     vault = checked_path(client.data_dir.parent / 'incremental-backup', ROOT / '.build' / 'checks')
+    vault.mkdir()
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         async def call(tool, args):
@@ -417,7 +418,8 @@ async def verify_frozen_backup(client, params):
         assert second['report']['reused_objects'] == first['report']['asset_count']
         page = await call('query_business', {'name':'backup_manifest',
             'params':{'path':second['path'],'section':'originals','offset':1,'limit':2}})
-        assert len(page['items']) == 2 and page['total'] == second['report']['original_count']
+        assert page['total'] == second['report']['original_count'] and page['total'] >= 2
+        assert len(page['items']) == min(2, page['total'] - 1)
         return {'snapshots':2,'registered_and_unregistered_paths':page['total'],
                 'second_copied_bytes':0,'reused_objects':second['report']['reused_objects'],
                 'compact_receipts':True,'paged_manifest':True}
