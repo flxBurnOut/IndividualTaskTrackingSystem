@@ -5,7 +5,7 @@ import re
 from .schemas import BusinessError
 
 COURSE_NOTES = 'course-notes'
-CATALOG = {COURSE_NOTES: {'title': '整理课件笔记', 'version': 3, 'path': 'course-notes/SKILL.md'}}
+CATALOG = {COURSE_NOTES: {'title': '整理课件笔记', 'version': 4, 'path': 'course-notes/SKILL.md'}}
 
 _NOTE_NOUN = r'(?:这份|这篇|课程|课件|学习)?\s*笔记'
 _NOTE_REQUEST = re.compile(

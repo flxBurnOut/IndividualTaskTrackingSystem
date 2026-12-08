@@ -59,7 +59,8 @@ def test_skill_file_is_distributable_and_bounded():
     assert source.read_text('utf-8').startswith('---\nname: course-notes\n')
     skill=skill_context('course-notes')
     assert skill['instructions']==source.read_text('utf-8')
-    assert skill['version']==3 and len(skill['instructions'].encode('utf-8'))<5000
+    assert skill['version']==4 and len(skill['instructions'].encode('utf-8'))<5000
+    assert '提炼可迁移的解题方法' in skill['instructions'] and '单栏顺读' in skill['instructions']
     assert sum(line[:3] in [f'{i}. ' for i in range(1,7)] for line in skill['instructions'].splitlines())==6
     for stale in ('stopping criterion', '100%', '零省略', 'summary'):
         assert stale not in skill['instructions']
@@ -126,7 +127,7 @@ def test_two_turn_note_draft_exact_preview_then_explicit_adoption(tmp_path):
 
     start=_send_note(core,scope,'整理这讲的课程笔记',skill_id='course-notes',source_ids=[record['id']])
     first=_simulate_claim(core,start);conv=start['conversation'];env=start['job']['input']['context']
-    assert env['selected_skill']['version']==3 and '@skill' in env['special_items']
+    assert env['selected_skill']['version']==4 and '@skill' in env['special_items']
     assert start['job']['input']['allowed_commands']==['create','update']
     with pytest.raises(BusinessError) as not_loaded:
         _submit(core,conv,first,[])
