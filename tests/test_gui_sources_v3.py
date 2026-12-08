@@ -20,6 +20,31 @@ def choose_destination(bridge,dialog,subdir=''):
     dialog.destination.combo.setCurrentIndex(dialog.destination.combo.findData(subdir))
 
 
+def test_unsupported_reference_and_storage_filters(app,tmp_path,monkeypatch):
+    from management.gui_storage import StorageDialog
+    from PySide6.QtWidgets import QInputDialog
+    media=tmp_path/'test.mp4';media.write_bytes(b'synthetic')
+    bridge=ControlledBridge();capture=AddSourceDialog(bridge,paths=[str(media)])
+    monkeypatch.setattr(QInputDialog,'getItem',lambda *a:('仅保存原路径引用',True))
+    try:
+        choose_destination(bridge,capture)
+        capture.save()
+        assert bridge.commands[-1]['name']=='attach_local_file' and bridge.commands[-1]['payload']['path']==str(media)
+        bridge.commands[-1]['callback']({'result':{'entity':{'id':'ref','title':'video'}}})
+    finally:
+        capture.pending=False;capture.close()
+    bridge=ControlledBridge();dialog=StorageDialog(bridge)
+    try:
+        bridge.deliver('academic_terms',{'items':[]});bridge.deliver('list',{'items':[]})
+        bridge.deliver('storage_files',{'items':[],'total':0,'next_offset':None})
+        dialog.extension.setText('.mp4');dialog.search()
+        result=bridge.take('storage_files')
+        assert result['params']['extension']=='.mp4'
+        result['callback']({'items':[{'entity_id':'a','version':1,'size':90,'relative_path':'videos/test.mp4'}],'total':1,'next_offset':None})
+        assert dialog.files.count()==1 and 'test.mp4' in dialog.files.item(0).text()
+    finally:dialog.close()
+
+
 def test_notice_email_and_url_payloads_keep_owner_and_original_text(app):
     bridge=ControlledBridge();dialog=AddSourceDialog(bridge,'course-a')
     try:

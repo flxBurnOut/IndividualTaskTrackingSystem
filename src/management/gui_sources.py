@@ -172,14 +172,32 @@ class AddSourceDialog(QDialog):
         self.preview.setPixmap(QPixmap.fromImage(image).scaled(540,280,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation));self.status.hide()
 
     def build_payloads(self):
-        base={'owner_id':self.owner_id,'library_subdir':self.destination.value()}
+        base={'owner_id':self.owner_id}
         title=self.title.text().strip()
         if title:base['title']=title
         index=self.tabs.currentIndex()
         if index==0:
             paths=[self.files.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.files.count())]
             if not paths:raise ValueError('先选择要保存的文件。')
-            return [dict(base,kind=file_kind(p),path=p) for p in paths]
+            from .storage_cleanup import READABLE
+            from PySide6.QtWidgets import QInputDialog
+            results=[]
+            for value in paths:
+                path=Path(value)
+                command='add_source'
+                if path.is_file() and (path.stat().st_size>20*1024**2 or path.suffix.lower() not in READABLE):
+                    choice,ok=QInputDialog.getItem(self,'资料保存方式',f'{path.name}（{path.stat().st_size/1024**2:.1f} MiB）',
+                        ['复制到软件原文件目录','仅保存原路径引用'],0,False)
+                    if not ok:raise ValueError('已取消本次导入。')
+                    if choice=='仅保存原路径引用':command='attach_local_file'
+                    elif path.stat().st_size>128*1024**2 or path.suffix.lower() not in READABLE:command='import_asset'
+                payload=dict(base,path=value)
+                if command!='attach_local_file':payload['library_subdir']=self.destination.value()
+                if command=='add_source':payload['kind']=file_kind(value)
+                else:payload['_storage_command']=command
+                results.append(payload)
+            return results
+        base['library_subdir']=self.destination.value()
         if index==1:
             text=self.text.toPlainText().strip()
             if not text:raise ValueError('先粘贴通知或邮件内容。')
@@ -216,7 +234,8 @@ class AddSourceDialog(QDialog):
             self.next_source()
         if self.command_options is None:
             self.command_options={'epoch':self.epoch,'expected_revision':self.bridge.revision,'request_id':str(uuid.uuid4())}
-        self.bridge.command('add_source',payload,saved,self.error,**self.command_options)
+        self.bridge.command(payload.get('_storage_command','add_source'),
+                            {k:v for k,v in payload.items() if k!='_storage_command'},saved,self.error,**self.command_options)
 
     def batch_finished(self):
         """Visible capture reviews receipts; embedded workflows may continue."""

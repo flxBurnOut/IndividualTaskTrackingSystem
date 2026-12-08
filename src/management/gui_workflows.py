@@ -1356,6 +1356,10 @@ class SettingsDialog(QDialog):
         originals=QPushButton('打开原文件目录')
         originals.clicked.connect(lambda:open_library(self.bridge,self,originals,None,self.error))
         original_actions=ActionRow();original_actions.addWidget(originals);data_layout.addWidget(original_actions)
+        from .gui_storage import StorageDialog
+        storage_button=QPushButton('存储与清理')
+        storage_button.clicked.connect(lambda:StorageDialog(self.bridge,self).exec())
+        original_actions.addWidget(storage_button)
         backup_group=SettingsGroup('备份与恢复')
         data_root.addWidget(backup_group)
         data_layout=backup_group.layout()
@@ -1374,7 +1378,7 @@ class SettingsDialog(QDialog):
         restore.clicked.connect(self.restore)
         backup_actions=ActionRow();backup_actions.addWidget(backup);backup_actions.addWidget(restore);backup_actions.addWidget(review_originals);data_layout.addWidget(backup_actions)
         audit_actions = ActionRow()
-        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('清理备份快照', 'prune')]:
+        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('恢复演练','rehearse'), ('清理备份快照', 'prune')]:
             button = QPushButton(label)
             button.clicked.connect(lambda _, selected=mode: self.audit_backup(selected))
             audit_actions.addWidget(button)
@@ -2109,6 +2113,10 @@ class SettingsDialog(QDialog):
             return
         self.data_result.show()
         show = lambda result: self.data_result.setPlainText(readable(result.get('result', result)))
+        if mode=='rehearse':
+            parent=QFileDialog.getExistingDirectory(self,'选择临时恢复演练目录，演练结束后回收副本')
+            if parent:self.bridge.command('rehearse_backup',{'path':path,'work_parent':parent},show,self.error)
+            return
         if mode != 'prune':
             self.bridge.query('verify_backup', show, self.error, path=path, sample=20 if mode == 'sample' else None)
             return

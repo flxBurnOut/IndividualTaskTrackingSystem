@@ -205,6 +205,21 @@ def test_user_controls_v15_database_snapshot(tmp_path, monkeypatch, snapshot):
     assert status['status'] == 'completed' and bool(status.get('snapshot')) == snapshot
 
 
+def test_retention_reclaims_only_excess_completed_snapshots(tmp_path,monkeypatch):
+    seed(tmp_path,monkeypatch,'1.4.2')
+    for number in range(4):
+        monkeypatch.setattr(management,'__version__',f'1.5.{number}')
+        assert upgrades.upgrade_plan(tmp_path)['recommended'] is (number==0)
+        upgrades.choose(tmp_path,True,2)
+        Store(tmp_path)
+    folder=tmp_path/upgrades.BACKUP_DIR
+    assert sorted(json.loads((f/'upgrade.json').read_text('utf-8'))['to_version'] for f in folder.iterdir())==['1.5.2','1.5.3']
+    unknown=folder/'user-folder'
+    unknown.mkdir();(unknown/'keep.txt').write_text('keep','utf-8')
+    upgrades.prune_snapshots(tmp_path,1,apply=True)
+    assert (unknown/'keep.txt').is_file()
+
+
 def test_concurrent_schema_start_is_rejected_without_mutation(tmp_path, monkeypatch):
     seed(tmp_path, monkeypatch)
     lock = upgrades.OwnerLock(tmp_path / 'schema-upgrade.lock')

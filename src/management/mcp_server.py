@@ -36,6 +36,8 @@ INSTRUCTIONS = (
 )
 
 QueryName = Literal[
+    "upgrade_cleanup_preview",
+    "storage_files","storage_file_preview","storage_cache","storage_residuals",
     "original_status",
     "backup_manifest", "verify_backup", "preview_backup_prune",
     "original_review", "academic_terms", "academic_preview", "entity_links", "conversation_targets",
@@ -51,6 +53,7 @@ QueryName = Literal[
     "learning_summary", "assessment_summary", "collection_summary", "project_summary", "coverage_gaps",
 ]
 CommandName = Literal[
+    "storage_file","clear_material_cache","clean_residual","rehearse_backup",
     "resolve_original",
     "prune_backup",
     "register_original", "create_academic_term", "assign_academic_term", "switch_academic_term", "undo_academic_switch", "mark_academic_cleanup", "resume_context_operation",

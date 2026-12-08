@@ -220,7 +220,7 @@ def list_sources(core,c,p):
     if owner is not None:core.store.get(c,owner)
     condition="e.type IN ('asset','artifact','file_reference') AND e.archived=0 AND "
     if owner is None:
-        condition+="e.type='asset' AND json_extract(e.data,'$.source_kind') IS NOT NULL AND json_extract(e.data,'$.source_owner_id') IS NULL";args=[]
+        condition+="((e.type='asset' AND json_extract(e.data,'$.source_kind') IS NOT NULL AND json_extract(e.data,'$.source_owner_id') IS NULL) OR (e.type='file_reference' AND e.parent_id IS NULL))";args=[]
     else:
         condition+="(e.parent_id=? OR EXISTS(SELECT 1 FROM links l WHERE l.source_id=? AND l.target_id=e.id OR l.target_id=? AND l.source_id=e.id))";args=[owner,owner,owner]
     total=c.execute('SELECT count(*) FROM entities e WHERE '+condition,args).fetchone()[0]

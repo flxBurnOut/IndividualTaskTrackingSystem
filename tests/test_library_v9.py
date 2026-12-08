@@ -120,11 +120,83 @@ def test_worker_discards_parse_if_original_changes(tmp_path,monkeypatch):
     assert not (tmp_path/'text.txt').exists()
 
 
+def test_storage_filters_recycle_restore_clear_and_permanent(tmp_path):
+    from management.storage_maintenance import rehearse
+    core,owner,first,path=owned_original(tmp_path)
+    add=tmp_path/'video.mp4';add.write_bytes(b'clip'*10000)
+    video=cmd(core,'import_asset',{'path':str(add)})['entity']
+    filepage=core.query('storage_files',extension='.mp4',orphan=True,readable=False)
+    assert [e['entity_id'] for e in filepage['items']]==[video['id']]
+    assert core.query('storage_files',course=owner['id'])['items'][0]['entity_id']==first['id']
+    assert not (core.root/'blobs'/video['data']['sha256']).exists()
+    vault=tmp_path/'vault';vault.mkdir()
+    snap=cmd(core,'backup',{'target_dir':str(vault)})['path']
+    rehearse(core.resources,snap,tmp_path)
+    def act(e,mode,**extra):
+        current=core.query('get',id=e['id'])['entity']
+        return cmd(core,'storage_file',{'id':e['id'],'version':current['version'],'mode':mode,'confirm':True,
+            'snapshot':snap,**extra})
+    info=core.query('storage_file_preview',id=first['id'],snapshot=snap)
+    assert info['backed_up'] and any(r['id']==owner['id'] for r in info['links'])
+    act(first,'trash')
+    assert not path.exists() and core.query('storage_files',trash=True)['items'][0]['entity_id']==first['id']
+    act(first,'restore')
+    assert path.read_bytes()==b'Synthetic immutable lesson'
+    with pytest.raises(BusinessError,match='确认'):
+        act(first,'purge')
+    act(video,'reference',path=str(add))
+    assert core.query('open_resource',id=video['id'])['path']==str(add)
+    act(first,'purge',permanent=True)
+    assert not path.exists()
+    with pytest.raises(BusinessError):core.query('get',id=first['id'])
+    assert add.is_file()
+
+
+def test_purge_duplicate_preserves_remaining_reference_and_cache_can_be_rebuilt(tmp_path):
+    from management.storage_maintenance import rehearse
+    core=Core(tmp_path/'data')
+    src=tmp_path/'a.txt';src.write_text('synthetic text',encoding='utf-8')
+    first=cmd(core,'add_source',{'path':str(src)})['entity']
+    course=cmd(core,'create',{'type':'course','title':'Other'})['entity']
+    second=cmd(core,'add_source',{'path':str(src),'owner_id':course['id']})['entity']
+    note=cmd(core,'create',{'type':'note','title':'Saved','data':{'content':'keep'}})['entity']
+    assert core.query('storage_files',duplicates=True)['total']==2
+    vault=tmp_path/'vault';vault.mkdir()
+    snap=cmd(core,'backup',{'target_dir':str(vault)})['path']
+    rehearse(core.resources,snap,tmp_path)
+    cmd(core,'storage_file',{'id':first['id'],'version':first['version'],'mode':'purge','permanent':True,'confirm':True,'snapshot':snap})
+    assert Path(core.query('open_resource',id=second['id'])['path']).read_bytes()==src.read_bytes()
+    assert core.query('storage_cache')['chunks']['objects']>0
+    cmd(core,'clear_material_cache',{'confirm':True})
+    assert not list((core.root/'cache'/'materials').iterdir())
+    assert core.query('get',id=note['id'])['entity']==note
+    assert 'synthetic text' in core.query('source_content',id=second['id'])['text']
+    assert core.query('storage_cache')['chunks']['objects']>0
+
+
+def test_residual_scan_protects_configuration_and_requires_same_inventory(tmp_path):
+    core=Core(tmp_path/'data')
+    assistant=core.root/'Codex事务助手';assistant.mkdir(exist_ok=True)
+    config=assistant/'AGENTS.override.md';config.write_text('user rules','utf-8')
+    loose=assistant/'discardable';loose.mkdir()
+    testfile=loose/'old.txt';testfile.write_bytes(b'old')
+    def scan():
+        rows=core.query('storage_residuals')['items']
+        assert all(r['name']!='AGENTS.override.md' for r in rows)
+        return next(r for r in rows if r['name']=='discardable')
+    row=scan();testfile.write_bytes(b'newer')
+    with pytest.raises(BusinessError,match='重新扫描'):
+        cmd(core,'clean_residual',{**row,'confirm':True})
+    assert testfile.is_file()
+    cmd(core,'clean_residual',{**scan(),'confirm':True})
+    assert not loose.exists() and config.is_file()
+
+
 def test_edited_original_is_preserved_and_can_be_imported_as_new_version(tmp_path):
     core=Core(tmp_path/'data');e=migrated(core,tmp_path)
     original_bytes=core.resources._blob(e['data']['sha256']).read_bytes()
     path=Path(core.query('open_resource',id=e['id'])['path']);path.chmod(0o666);path.write_bytes(b'User edited copy')
-    with pytest.raises(BusinessError,match='已被修改'):core.query('open_resource',id=e['id'])
+    with pytest.raises(BusinessError,match='外部修改'):core.query('open_resource',id=e['id'])
     result=core.query('library_folder');assert len(result['issues'])==1
     assert path.read_bytes()==b'User edited copy' and original_bytes != path.read_bytes()
     with pytest.raises(ResourceError,match='外部修改'):

@@ -96,6 +96,8 @@ class Store:
                     created_at TEXT NOT NULL,PRIMARY KEY(schedule_id,occurrence));
             """)
             from .library import initialize as initialize_library
+            from .storage_cleanup import initialize as initialize_cleanup
+            initialize_cleanup(c)
             initialize_library(c)
             from .conversations import initialize
             initialize(c)

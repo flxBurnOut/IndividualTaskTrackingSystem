@@ -24,7 +24,7 @@ COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
             "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "prune_backup", "restore_backup", "export_asset", "adopt_artifact"]
-COMMANDS += ['resolve_original']
+COMMANDS += ['resolve_original','storage_file','clear_material_cache','clean_residual','rehearse_backup']
 
 
 def date_value(value, label="日期"):
@@ -89,6 +89,25 @@ class Core:
         return definitions
 
     def query(self, name, **p):
+        if name in {'source_content','read_material','read_material_batch','material_image','next_context_step','open_resource','original_review'}:
+            with self.store.connect() as c:
+                from .original_storage import entity_row
+                row=entity_row(c,p.get('source_id') or p.get('id'))
+            with self.file_activity.hold(row['sha256'] if row else '*'):
+                return self._query_entry(name,p)
+        return self._query_entry(name,p)
+
+    def _query_entry(self,name,p):
+        if name=='upgrade_cleanup_preview':
+            from .upgrade_storage import prune_snapshots,retain_count
+            return prune_snapshots(self.root,retain_count(self.root))
+        if name in {'storage_files','storage_file_preview','storage_cache','storage_residuals'}:
+            from . import storage_cleanup as sc
+            with self.store.connect() as c:
+                if name=='storage_files': return sc.page(self,c,p)
+                if name=='storage_file_preview': return sc.file_info(self,c,p)
+                if name=='storage_cache': return sc.cache_summary(sc.cache_inventory(self,c))
+                return sc.residuals(self,c)
         if name in {'backup_manifest', 'verify_backup', 'preview_backup_prune'}:
             from . import backup_v3
             if name == 'backup_manifest':
@@ -384,7 +403,10 @@ class Core:
         # Library publication and path changes share a dedicated lock. Ordinary
         # business writes stay responsive, while a late materialize cannot
         # recreate a previous path during a refile operation.
-        if name in {'refile_source', 'backup', 'export_asset', 'resolve_original'}:
+        if name in {'clear_material_cache','clean_residual'}:
+            with self.file_activity.hold('*',write=True), self.library_lock:
+                return self._command(name,payload,request_id=request_id,epoch=epoch,expected_revision=expected_revision)
+        if name in {'refile_source', 'backup', 'export_asset', 'resolve_original','storage_file'}:
             from .original_storage import command_access
             with self.store.connect() as c:
                 replay = c.execute('SELECT 1 FROM receipts WHERE request_id=?',(request_id,)).fetchone()
@@ -399,6 +421,10 @@ class Core:
         return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
 
     def _file_receipt(self, name, receipt):
+        if name in {'storage_file','clear_material_cache'}:
+            from . import storage_cleanup as sc
+            result=(sc.finish if name=='storage_file' else sc.finish_cache)(self,receipt['request_id'])
+            return {**receipt,'file_cleanup':result}
         if name in {'add_source', 'import_asset', 'register_original'}:
             from .original_storage import finish_import
             finish_import(self, receipt['request_id'])
@@ -420,7 +446,8 @@ class Core:
             raise BusinessError("request_limit", "请求过大，请将大内容存为资料附件。")
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
 
-        io_command = name in {"register_original","resolve_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset"}
+        io_command = name in {"register_original","resolve_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset",
+                              "storage_file","clear_material_cache","clean_residual","rehearse_backup"}
 
         def check(c, *, check_revision=True):
             state = self.store.state(c)
@@ -483,10 +510,11 @@ class Core:
                 c.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?)", (request_id, fingerprint, epoch, name, encode(result), revision, now()))
                 if io_command:
                     c.execute("UPDATE io_operations SET status='committed',updated_at=? WHERE request_id=?", (now(), request_id))
-                if name=='refile_source':
+                if name=='refile_source' or name=='storage_file' and prepared['mode']!='restore':
                     from .original_storage import delete_access
                     from .library import ROOT_NAME,relative
-                    with delete_access(self.root/ROOT_NAME/relative(prepared['old_relative_path'])):
+                    rel=prepared['old_relative_path'] if name=='refile_source' else prepared['relative_path']
+                    with delete_access(self.root/ROOT_NAME/relative(rel)):
                         c.commit()
                 else:
                     c.commit()
@@ -503,6 +531,22 @@ class Core:
         return self._file_receipt(name, receipt)
 
     def _prepare(self, name, p):
+        if name=='storage_file':
+            from .storage_cleanup import prepare_file
+            return prepare_file(self,p)
+        if name=='clear_material_cache':
+            from .storage_cleanup import cache_inventory
+            if p.get('confirm') is not True: raise BusinessError('confirmation_required','请先确认缓存清理预览。')
+            with self.store.connect() as c: return cache_inventory(self,c)
+        if name=='clean_residual':
+            from .storage_cleanup import clean_residual
+            return clean_residual(self,p)
+        if name=='rehearse_backup':
+            from .storage_maintenance import rehearse
+            from .resources import _write_json
+            result=rehearse(self.resources,p['path'],p['work_parent'])
+            _write_json(self.root/'verified-backup.json',{'snapshot':str(Path(p['path']).absolute())},replace=True)
+            return result
         if name=='resolve_original':
             from .original_review import prepare_resolution
             return prepare_resolution(self,p)
@@ -642,6 +686,12 @@ class Core:
         return None
 
     def _dispatch(self, c, name, p, rid, prepared=None):
+        if name in {'storage_file','clear_material_cache'}:
+            from . import storage_cleanup as sc
+            return sc.apply_file(self,c,p,rid,prepared) if name=='storage_file' else sc.reset_cache(self,c,rid,prepared)
+        if name in {'clean_residual','rehearse_backup'}:
+            self.store.change(c,rid,name)
+            return prepared
         if name=='resolve_original':
             from .original_review import apply_resolution
             return apply_resolution(self,c,p,rid,prepared)

@@ -73,14 +73,16 @@ def set_review_preferences(core,c,p,rid):
 
 
 def attach_local_file(core,c,p,rid,prepared):
-    owner=core.store.get(c,p['owner_id'])
-    if owner['archived'] or owner['type'] not in OWNER_TYPES:
-        raise BusinessError('file_owner','请选择仍在使用的项目、课程或事项。')
-    core._ensure_mutable(c,owner)
-    existing=c.execute("SELECT * FROM entities WHERE type='file_reference' AND archived=0 AND parent_id=? AND json_extract(data,'$.path_key')=? LIMIT 1",(owner['id'],prepared['path_key'])).fetchone()
+    owner_id=p.get('owner_id')
+    if owner_id:
+        owner=core.store.get(c,owner_id)
+        if owner['archived'] or owner['type'] not in OWNER_TYPES:
+            raise BusinessError('file_owner','请选择仍在使用的项目、课程或事项。')
+        core._ensure_mutable(c,owner)
+    existing=c.execute("SELECT * FROM entities WHERE type='file_reference' AND archived=0 AND parent_id IS ? AND json_extract(data,'$.path_key')=? LIMIT 1",(owner_id,prepared['path_key'])).fetchone()
     if existing:
         return {'entity':core.store.entity(existing),'reused':True}
-    entity=core._create(c,{'type':'file_reference','title':p.get('title') or Path(prepared['local_path']).name,'parent_id':owner['id'],'data':prepared},rid)
+    entity=core._create(c,{'type':'file_reference','title':p.get('title') or Path(prepared['local_path']).name,'parent_id':owner_id,'data':prepared},rid)
     return {'entity':entity,'reused':False}
 
 
@@ -165,7 +167,11 @@ def open_resource(core,p):
     # Obtain identity/version in a short snapshot; filesystem work follows it.
     with core.store.connect() as c:
         entity=core.store.get(c,p['id'])
+        from .original_storage import require_entity
+        require_entity(core,c,entity['id'])
     d=entity['data']
+    if entity['type']=='asset' and d.get('local_file_state')=='cleared':
+        raise BusinessError('local_file_cleared','本地文件已清理，业务记录和关联仍保留。')
     if entity['type']=='asset' and d.get('source_kind')!='web':
         from .library import materialize
         return materialize(core,entity)

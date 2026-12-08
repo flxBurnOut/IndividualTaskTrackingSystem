@@ -104,15 +104,18 @@ def prepare_resolution(core,p):
             saved.parent.mkdir(parents=True,exist_ok=True)
             if saved.exists():
                 raise BusinessError('operation_pending','已保留一份外部编辑，请核对此前操作。')
-            os.rename(path,saved)
-        try:
+            core.resources._copy_verified(path,saved,info['observed_sha256'],path.stat().st_size)
+            old_mode=path.stat().st_mode
+            try:
+                path.chmod(0o600)
+                os.replace(stage,path)
+            except OSError:
+                if path.exists():path.chmod(old_mode)
+                raise
+        else:
             from .resources import _publish_new
             _publish_new(stage,path)
-            path.chmod(0o444)
-        except OSError:
-            if saved and saved.exists() and not path.exists():
-                os.rename(saved,path)
-            raise
+        path.chmod(0o444)
     except PermissionError as error:
         raise BusinessError('file_in_use','文件正被其他程序打开，请关闭后再试。') from error
     finally:
