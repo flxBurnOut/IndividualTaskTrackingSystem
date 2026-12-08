@@ -36,7 +36,7 @@ def migrate(manager, snapshot, *, apply=False, upgrade_snapshot=None, keep=3):
         with backup_v3.vault(base):
             manifest = proof_for(snapshot)
             manager._verify_backup(snapshot, None if apply else 1)
-            with closing(_connect_readonly(root/'database.sqlite3')) as c, closing(_connect_readonly(snapshot/'database.sqlite3')) as old:
+            with closing(_connect_readonly(root/'database.sqlite3')) as c, closing(backup_v3.read_database(snapshot/'database.sqlite3',manifest)) as old:
                 if Store.meta(c, 'epoch') != Store.meta(old, 'epoch'):
                     raise ResourceError('SPACE_MISMATCH', '恢复演练对应另一数据空间。')
                 previous = Store.meta(c,'framework_version')

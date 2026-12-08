@@ -151,8 +151,50 @@ def database_snapshot(manager, source, target, app_lock):
     with app_lock, closing(_connect_readonly(source)) as live, closing(sqlite3.connect(target)) as copy:
         live.backup(copy, pages=256, progress=progress, sleep=0.05)
         copy.commit()
+        if copy.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
+            raise ResourceError('INVALID_DATABASE', '无法封存为独立的数据库快照。')
         if copy.execute('PRAGMA quick_check').fetchall() != [('ok',)] or copy.execute('PRAGMA foreign_key_check').fetchone():
             raise ResourceError('INVALID_DATABASE', '数据库快照未通过完整性或外键检查。')
+
+
+def read_database(path, manifest):
+    if manifest.get('format') != FORMAT:
+        return _connect_readonly(path)
+    wal = _plain_path(path.with_name(path.name + '-wal'))
+    journal = _plain_path(path.with_name(path.name + '-journal'))
+    if journal.exists() or wal.exists() and (not wal.is_file() or wal.stat().st_size):
+        raise ResourceError('INVALID_MANIFEST', '快照存在未合并的数据库日志，已保留供核对。')
+    return _connect_readonly(path, immutable=True)
+
+
+def snapshot_sidecars(folder):
+    files = {p.name for p in folder.iterdir()}
+    required = {'database.sqlite3', 'manifest.json'}
+    extras = files - required
+    if not required <= files or extras - {'database.sqlite3-wal','database.sqlite3-shm'}:
+        raise ResourceError('INVALID_MANIFEST', '快照含额外文件或缺少数据库清单，已停止清理。')
+    for name in extras:
+        file = _plain_path(folder / name, file=True)
+        if name.endswith('-wal') and file.stat().st_size:
+            raise ResourceError('INVALID_MANIFEST', '快照存在未合并的数据库日志，已停止清理。')
+    return extras
+
+
+def release_empty_sidecars(folder, manifest):
+    if not snapshot_sidecars(folder):
+        return
+    db = _plain_path(folder / 'database.sqlite3', file=True)
+    expected = manifest['database']['sha256'], manifest['database']['size']
+    if _digest(db) != expected:
+        raise ResourceError('HASH_MISMATCH', '快照数据库与清单不符，已保留。')
+    try:
+        with closing(sqlite3.connect(db.absolute().as_uri() + '?mode=rw', uri=True, timeout=0)) as conn:
+            if conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone() != (0, 0, 0):
+                raise ResourceError('BACKUP_BUSY', '快照仍在使用，已保留。')
+    except sqlite3.OperationalError as error:
+        raise ResourceError('BACKUP_BUSY', '快照仍在使用，已保留。') from error
+    if snapshot_sidecars(folder) or _digest(db) != expected:
+        raise ResourceError('BACKUP_BUSY', '无法确认快照已关闭且内容一致，已保留。')
 
 
 class ObjectWriter:
@@ -264,7 +306,7 @@ def make(manager, database, selector, *, app_lock, metadata=None, target_dir=Non
         try:
             db_path = partial / 'database.sqlite3'
             database_snapshot(manager, database, db_path, app_lock)
-            with closing(_connect_readonly(db_path)) as conn:
+            with closing(read_database(db_path, {'format': FORMAT})) as conn:
                 registered = backup_originals.catalog(conn)
                 assets = manager._normalize_assets(selector(conn))
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -338,9 +380,8 @@ def prune(manager, base, remove, *, apply=False):
             manifest = _read_json(_plain_path(snap) / 'manifest.json')
             if manifest.get('id') != snap.name or manifest.get('format') != FORMAT or manifest.get('state') != 'complete':
                 raise ResourceError('INVALID_MANIFEST', '快照清单不完整，已停止清理。')
-            if {f.name for f in snap.iterdir()} != {'manifest.json', 'database.sqlite3'}:
-                raise ResourceError('INVALID_MANIFEST', '快照含额外文件，已停止清理。')
-            inventory[snap.name] = snap
+            snapshot_sidecars(snap)
+            inventory[snap.name] = snap, manifest
             members = manager._normalize_assets(manifest['assets'])
             if snap.name not in remove:
                 manager._verify_backup(snap, sample=1)
@@ -352,7 +393,9 @@ def prune(manager, base, remove, *, apply=False):
         amount = sum(p.stat().st_size for p in unused)
         if apply:
             for ident in set(remove):
-                snap = inventory[ident]
+                release_empty_sidecars(*inventory[ident])
+            for ident in set(remove):
+                snap, _ = inventory[ident]
                 trash = _plain_path(snap.with_name('.removed-' + ident))
                 os.rename(snap, trash)
                 for name in ('database.sqlite3', 'manifest.json'):

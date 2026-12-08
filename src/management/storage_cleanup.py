@@ -66,7 +66,6 @@ def page(core,c,p):
 
 def selected_backup(core,p, *, required=False):
     from . import storage_migration, backup_v3
-    from .resources import _connect_readonly
     from contextlib import closing
     value = p.get('snapshot')
     pointer = _plain_path(core.root/'verified-backup.json')
@@ -82,7 +81,7 @@ def selected_backup(core,p, *, required=False):
         raise BusinessError('backup_required','请选择当前数据目录外的备份。')
     with backup_v3.vault(base):
         manifest=storage_migration.proof_for(path)
-        with closing(_connect_readonly(path/'database.sqlite3')) as old, core.store.connect() as c:
+        with closing(backup_v3.read_database(path/'database.sqlite3',manifest)) as old, core.store.connect() as c:
             if core.store.meta(old,'epoch')!=core.store.meta(c,'epoch'):
                 raise BusinessError('backup_required','所选备份属于另一数据空间。')
     return path,manifest

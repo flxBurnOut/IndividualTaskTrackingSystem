@@ -420,9 +420,20 @@ async def verify_frozen_backup(client, params):
             'params':{'path':second['path'],'section':'originals','offset':1,'limit':2}})
         assert page['total'] == second['report']['original_count'] and page['total'] >= 2
         assert len(page['items']) == min(2, page['total'] - 1)
+        selection = {'target_dir':str(vault),'snapshots':[first['id']]}
+        preview = await call('query_business', {'name':'preview_backup_prune','params':selection})
+        assert preview['snapshots'] == 1 and preview['objects'] == 0
+        for saved in summaries:
+            assert {p.name for p in Path(saved['path']).iterdir()} == {'database.sqlite3','manifest.json'}
+        state = await call('query_business', {'name':'state'})
+        await call('execute_command', {'name':'prune_backup','payload':{**selection,'confirm':True},
+            'epoch':state['epoch'],'expected_revision':state['revision'],'request_id':str(uuid.uuid4())})
+        verified = await call('query_business', {'name':'verify_backup','params':{'path':second['path']}})
+        assert verified['valid'] and verified['verified_objects'] == second['report']['asset_count']
         return {'snapshots':2,'registered_and_unregistered_paths':page['total'],
                 'second_copied_bytes':0,'reused_objects':second['report']['reused_objects'],
-                'compact_receipts':True,'paged_manifest':True}
+                'compact_receipts':True,'paged_manifest':True,'two_file_snapshots':True,
+                'retained_snapshot_verified_after_prune':True}
 
 
 async def verify_frozen_agent_profiles(client, executable, data, environment):

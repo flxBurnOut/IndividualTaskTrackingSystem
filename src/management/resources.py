@@ -147,7 +147,7 @@ def _publish_new(temp: Path, destination: Path):
                             {"errno": exc.errno}) from exc
 
 
-def _connect_readonly(path: Path) -> sqlite3.Connection:
+def _connect_readonly(path: Path, *, immutable=False) -> sqlite3.Connection:
     value = path.as_posix()
     if value.startswith('//?/UNC/'):
         value = '//' + value[8:]
@@ -155,7 +155,8 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
         value = value.removeprefix('//?/')
     if value.startswith('//'):
         value = '//' + value  # Keep the URI authority empty for Windows UNC paths.
-    conn = sqlite3.connect("file:" + quote(value, safe="/:") + "?mode=ro", uri=True, timeout=2)
+    options = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    conn = sqlite3.connect("file:" + quote(value, safe="/:") + options, uri=True, timeout=2)
     conn.execute("PRAGMA query_only=ON")
     conn.execute("PRAGMA trusted_schema=OFF")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -512,7 +513,7 @@ class ResourceManager:
         if _digest(db_path) != (db["sha256"], db["size"]):
             raise ResourceError("HASH_MISMATCH", "数据库备份哈希不符。")
         from .backup_originals import catalog, validated
-        conn = _connect_readonly(db_path)
+        conn = backup_v3.read_database(db_path, manifest)
         try:
             originals = validated(manifest, assets, catalog(conn) if manifest['format'] != 'management-backup/1' else {})
             if manifest['format'] == backup_v3.FORMAT:
@@ -555,7 +556,7 @@ class ResourceManager:
             raise ResourceError("ALREADY_EXISTS", "恢复只能写入不存在的新目录。")
         report = self._verify_backup(path)
         if validator:
-            conn = _connect_readonly(path / "database.sqlite3")
+            conn = backup_v3.read_database(path / "database.sqlite3", report['manifest'])
             try:
                 validation = validator(conn)
                 if validation is False or isinstance(validation, dict) and validation.get("valid") is False:

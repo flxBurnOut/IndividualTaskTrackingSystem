@@ -27,7 +27,7 @@ def rehearse(manager, snapshot, parent):
         manifest = result['report']['manifest']
         tables = ('entities', 'links', 'changes', 'receipts')
         db = target / 'database.sqlite3'
-        with closing(_connect_readonly(db)) as conn, closing(_connect_readonly(snapshot / 'database.sqlite3')) as original:
+        with closing(_connect_readonly(db)) as conn, closing(backup_v3.read_database(snapshot / 'database.sqlite3',manifest)) as original:
             if conn.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or conn.execute('PRAGMA foreign_key_check').fetchone():
                 raise ResourceError('INVALID_DATABASE', '恢复库校验失败。')
             known = {r[0] for r in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}

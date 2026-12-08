@@ -334,6 +334,55 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(prune(self.manager, base, [snapshots[1]['id']])['objects'], 1)
         self.assertTrue(self.manager.verify_backup(snapshots[1]['path'])['valid'])
 
+    def test_v3_wal_source_snapshot_remains_two_files_after_verify_and_restore(self):
+        from contextlib import closing
+        from management.backup_v3 import prune
+        database = self.db()
+        with closing(sqlite3.connect(database)) as live:
+            self.assertEqual(live.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+            live.execute("INSERT INTO facts VALUES ('in-wal', 'committed before backup')")
+            live.commit()
+            saved = self.manager.create_backup(database,self.select_assets,app_lock=threading.RLock())
+        snapshot = Path(saved['path'])
+        self.assertTrue(self.manager.verify_backup(snapshot)['valid'])
+        self.manager.restore_backup(snapshot, self.base/'restored-wal', validator=lambda c: bool(
+            c.execute("SELECT 1 FROM facts WHERE id='in-wal'").fetchone()))
+        self.assertEqual({f.name for f in snapshot.iterdir()}, {'database.sqlite3','manifest.json'})
+        self.assertTrue(prune(self.manager, snapshot.parent.parent, [saved['id']], apply=True)['applied'])
+
+    def test_legacy_v3_zero_wal_readers_and_uncommitted_logs_are_protected(self):
+        from contextlib import closing
+        from management import backup_v3
+        database = self.db()
+        saved = self.manager.create_backup(database,self.select_assets,app_lock=threading.RLock())
+        snapshot = Path(saved['path'])
+        db, manifest_file = snapshot/'database.sqlite3', snapshot/'manifest.json'
+        with closing(sqlite3.connect(db)) as c:
+            self.assertEqual(c.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+        manifest = json.loads(manifest_file.read_text('utf-8'))
+        manifest['database']['sha256'] = hashlib.sha256(db.read_bytes()).hexdigest()
+        manifest_file.write_text(json.dumps(manifest), 'utf-8')
+        wal, shm = snapshot/'database.sqlite3-wal', snapshot/'database.sqlite3-shm'
+        base = snapshot.parent.parent
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as reader:
+            reader.execute('BEGIN')
+            reader.execute('SELECT count(*) FROM facts').fetchone()
+            self.assertEqual(wal.stat().st_size,0)
+            shared = shm.read_bytes()
+            self.assertTrue(self.manager.verify_backup(snapshot)['valid'])
+            self.assertEqual(backup_v3.prune(self.manager,base,[saved['id']])['snapshots'],1)
+            self.error('BACKUP_BUSY', backup_v3.prune, self.manager,base,[saved['id']],apply=True)
+        wal.write_bytes(b'pending synthetic write')
+        shm.write_bytes(shared)
+        self.error('INVALID_MANIFEST', self.manager.verify_backup, snapshot)
+        self.error('INVALID_MANIFEST', backup_v3.prune, self.manager,base,[saved['id']],apply=True)
+        wal.write_bytes(b'')
+        backup_v3.release_empty_sidecars(snapshot,manifest)
+        self.assertEqual(hashlib.sha256(db.read_bytes()).hexdigest(), manifest['database']['sha256'])
+        self.assertTrue(self.manager.verify_backup(snapshot)['valid'])
+        self.assertEqual({f.name for f in snapshot.iterdir()}, {'database.sqlite3','manifest.json'})
+        self.assertTrue(backup_v3.prune(self.manager,base,[saved['id']],apply=True)['applied'])
+
     def test_rehearsal_verifies_restored_original_and_reclaims_work(self):
         from management.storage_maintenance import rehearse
         folder = self.manager.root/'原文件'
