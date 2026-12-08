@@ -314,6 +314,34 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(restored["title"], "Original")
         self.assertEqual(restored["version"], 3)
 
+    def test_incremental_backup_options_and_paging(self):
+        import hashlib
+        owner = self.create()
+        reference = self.root / 'outside.txt'
+        reference.write_bytes(b'synthetic external reference')
+        ref = self.cmd('attach_local_file', {'owner_id':owner['id'], 'path':str(reference)})['result']['entity']
+        chunk = self.core.resources.import_file(reference)
+        with self.core.store.connect() as c:
+            c.execute("INSERT INTO material_catalog(key,sha256,name,updated_at) VALUES ('k',?,'tmp.txt','now')", (chunk['sha256'],))
+            c.execute("INSERT INTO material_chunks VALUES ('k',0,'text','1',?,?)", (chunk['sha256'], chunk['size']))
+        base = self.root/'vault'
+        base.mkdir()
+        first = self.cmd('backup', {'target_dir': str(base)})['result']
+        self.assertEqual(first['report']['asset_count'], 0)
+        second = self.cmd('backup', {'target_dir':str(base), 'include_cache':True, 'include_references':True})['result']
+        self.assertEqual(second['report']['asset_count'], 1)
+        files = self.core.query('backup_manifest', path=second['path'], section='references')['items']
+        self.assertEqual([f['id'] for f in files], [ref['id']])
+        third = self.cmd('backup', {'target_dir':str(base), 'include_cache':True, 'include_references':True})['result']
+        self.assertEqual(third['report']['copied_bytes'], 0)
+        self.assertEqual(self.core.query('verify_backup', path=third['path'], sample=1)['verified_objects'], 1)
+        target = self.root/'restored-references'
+        self.cmd('restore_backup', {'path':second['path'], 'target_dir':str(target)})
+        restored = Core(target)
+        data = restored.query('get', id=ref['id'])['entity']['data']
+        self.assertTrue(Path(data['local_path']).is_relative_to(target))
+        self.assertEqual(hashlib.sha256(Path(data['local_path']).read_bytes()).hexdigest(), chunk['sha256'])
+
     def test_backup_restore_changes_epoch_and_cancels_pending_jobs(self):
         task = self.create()
         source = self.root / "synthetic.txt"
@@ -321,7 +349,9 @@ class CoreTests(unittest.TestCase):
         asset = self.cmd("import_asset", {"path": str(source), "source_text": "Synthetic fixture"})["result"]["entity"]
         self.cmd("create_artifact_job", {"kind": "markdown", "relative_path": "report.md", "content": "Synthetic"})
         backup = self.cmd("backup", {})["result"]
-        self.assertIn('manifest', backup)
+        self.assertNotIn('manifest', backup)
+        page = self.core.query('backup_manifest', path=backup['path'], section='assets', limit=1)
+        self.assertEqual(len(page['items']), 1)
         summary = self.cmd('backup', {'summary_only':True})['result']
         self.assertNotIn('manifest', summary)
         self.assertTrue(summary['report']['valid'])
@@ -330,7 +360,7 @@ class CoreTests(unittest.TestCase):
         restored = Core(target)
         self.assertNotEqual(restored.query("state")["epoch"], self.core.query("state")["epoch"])
         self.assertEqual(restored.query("get", id=task["id"])["entity"]["title"], task["title"])
-        self.assertTrue((target / asset["data"]["path"]).is_file())
+        self.assertTrue(restored.resources._blob(asset['data']['sha256']).is_file())
         self.assertTrue(all(j["status"] == "cancelled" for j in restored.query("jobs")["items"]))
         self.assertFalse((target / "runtime.json").exists())
 

@@ -1359,16 +1359,26 @@ class SettingsDialog(QDialog):
         backup_group=SettingsGroup('备份与恢复')
         data_root.addWidget(backup_group)
         data_layout=backup_group.layout()
-        data_note = QLabel("备份包含业务记录和已保存的资料版本。本地文件引用只保存路径，不会复制外部原件。恢复会写入新建的空目录，成功后从该目录启动应用；不会覆盖当前数据。")
+        data_note = QLabel("每份快照保存数据库和资料清单。相同内容在备份目录中共用一份。建议选择另一块磁盘，恢复时请选择一个新目录。")
         data_note.setWordWrap(True)
         data_layout.addWidget(data_note)
-        backup = QPushButton("创建并核验备份")
+        self.backup_cache = QCheckBox('包含可重建解析缓存')
+        self.backup_references = QCheckBox('复制外部路径引用的文件')
+        data_layout.addWidget(self.backup_cache)
+        data_layout.addWidget(self.backup_references)
+        backup = QPushButton("创建增量备份")
         backup.clicked.connect(self.backup)
         review_originals=QPushButton('核对未登记原文件')
         review_originals.clicked.connect(self.review_originals)
         restore = QPushButton("恢复备份到新目录")
         restore.clicked.connect(self.restore)
         backup_actions=ActionRow();backup_actions.addWidget(backup);backup_actions.addWidget(restore);backup_actions.addWidget(review_originals);data_layout.addWidget(backup_actions)
+        audit_actions = ActionRow()
+        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('清理备份快照', 'prune')]:
+            button = QPushButton(label)
+            button.clicked.connect(lambda _, selected=mode: self.audit_backup(selected))
+            audit_actions.addWidget(button)
+        data_layout.addWidget(audit_actions)
         self.data_result = QTextBrowser()
         data_layout.addWidget(self.data_result, 1)
         self.data_result.hide()
@@ -2080,12 +2090,35 @@ class SettingsDialog(QDialog):
         OriginalsDialog(self.bridge,self).exec()
 
     def backup(self):
-        target = QFileDialog.getExistingDirectory(self, "选择完整备份的存放目录")
+        target = QFileDialog.getExistingDirectory(self, "选择备份内容池目录（建议另一块磁盘）")
         if not target:
+            return
+        import os
+        if os.stat(target).st_dev == self.data_dir.stat().st_dev and QMessageBox.question(
+                self, '确认同盘备份', '备份与正式数据在同一卷。该磁盘故障可能同时损坏两份数据。继续使用所选目录？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         self.data_result.show()
         self.data_result.setPlainText("正在建立一致快照并核验资料…")
-        self.bridge.command("backup", {"target_dir":target,"summary_only":True}, lambda r: self.data_result.setPlainText("备份结果\n" + readable(r.get("result", r))), self.error)
+        self.bridge.command("backup", {"target_dir":target,"include_cache":self.backup_cache.isChecked(),
+            "include_references":self.backup_references.isChecked()}, lambda r: self.data_result.setPlainText("备份结果\n" + readable(r.get("result", r))), self.error)
+
+    def audit_backup(self, mode):
+        path = QFileDialog.getExistingDirectory(self, '选择备份快照目录')
+        if not path:
+            return
+        self.data_result.show()
+        show = lambda result: self.data_result.setPlainText(readable(result.get('result', result)))
+        if mode != 'prune':
+            self.bridge.query('verify_backup', show, self.error, path=path, sample=20 if mode == 'sample' else None)
+            return
+        params = {'target_dir': str(Path(path).parent.parent), 'snapshots': [Path(path).name]}
+        def preview(result):
+            if QMessageBox.question(self, '删除所选备份快照',
+                    f"删除此快照并回收 {result['objects']} 个无引用对象（{result['object_bytes']:,} 字节）？",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self.bridge.command('prune_backup', {**params, 'confirm': True}, show, self.error)
+        self.bridge.query('preview_backup_prune', preview, self.error, **params)
 
     def restore(self):
         path = QFileDialog.getExistingDirectory(self, "选择已有备份目录")

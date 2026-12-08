@@ -71,8 +71,10 @@ def select_assets(c):
         for item in [d, *d.get("entries", [])]:
             if item.get("sha256"):
                 found[item["sha256"]] = item
-    for row in c.execute('''SELECT m.sha256,m.size FROM material_chunks m JOIN material_catalog a ON a.key=m.material_key
-        WHERE a.sha256 IN (SELECT json_extract(data,'$.sha256') FROM entities WHERE type IN ('asset','artifact'))'''):
-        found[row[0]]={'sha256':row[0],'size':row[1],'path':'blobs/'+row[0]}
     return list(found.values())
+
+
+def cache_assets(c):
+    return [{'sha256': digest, 'size': size} for digest, size in
+            c.execute('SELECT DISTINCT sha256,size FROM material_chunks')]
 

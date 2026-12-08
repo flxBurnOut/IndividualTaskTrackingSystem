@@ -181,14 +181,15 @@ class ResourceTests(unittest.TestCase):
         dest=self.base/'backup volume';dest.mkdir()
         self.manager.staging_limit=4096
         r=self.manager.create_backup(db,self.select_assets,app_lock=threading.RLock(),target_dir=dest)
-        self.assertEqual(Path(r['path']).parent,dest)
+        self.assertEqual(Path(r['path']).parent,dest/'snapshots')
         self.assertEqual(r['report']['unregistered_original_count'],1)
         restored=self.base/'restored'
         self.manager.restore_backup(r['path'],restored)
         originals=restored/'原文件'/'旧课程'
         self.assertEqual((originals/'待登记.pdf').read_bytes(),b'unregistered')
-        (originals/'原讲义.pdf').write_bytes(b'edited')
-        self.assertEqual((restored/'blobs'/a['sha256']).read_bytes(),b'a'*6000)
+        self.assertEqual(ResourceManager(restored, reserve_bytes=0)._blob(a['sha256']).read_bytes(), b'a'*6000)
+        self.assertFalse((restored/'blobs'/a['sha256']).exists())
+        self.assertEqual((dest/'objects'/a['sha256']).read_bytes(), b'a'*6000)
 
     def test_wal_snapshot_contains_committed_wal_rows(self):
         db = self.db()
@@ -237,7 +238,7 @@ class ResourceTests(unittest.TestCase):
     def test_corrupt_or_missing_backup_asset_never_changes_restore_target(self):
         item = self.manager.import_file(self.file())
         backup = self.manager.create_backup(self.db([item]), self.select_assets, app_lock=threading.RLock())
-        (Path(backup["path"]) / item["path"]).write_bytes(b"bad")
+        (Path(backup["path"]).parents[1] / 'objects' / item['sha256']).write_bytes(b"bad")
         target = self.base / "never-created"
         self.error("HASH_MISMATCH", self.manager.restore_backup, backup["path"], target)
         self.assertFalse(target.exists())
@@ -251,7 +252,7 @@ class ResourceTests(unittest.TestCase):
     def test_failed_backup_is_not_recoverable(self):
         item = {"sha256": "1" * 64, "size": 1}
         self.error("NOT_A_FILE", self.manager.create_backup, self.db([item]), self.select_assets, app_lock=threading.RLock())
-        partial = next(p for p in (self.manager.root / "backups").iterdir() if p.name.endswith(".partial"))
+        partial = next(p for p in (self.manager.root / "backups" / 'snapshots').iterdir() if p.name.endswith(".partial"))
         self.assertTrue((partial / "incomplete.json").is_file())
         self.error("INCOMPLETE_BACKUP", self.manager.verify_backup, partial)
 
@@ -302,18 +303,49 @@ class ResourceTests(unittest.TestCase):
         item = self.manager.import_file(self.file())
         db = self.db([item])
         first = self.manager.create_backup(db, self.select_assets, app_lock=threading.RLock())
-        with patch.object(self.manager, "_copy_verified", wraps=self.manager._copy_verified) as copy:
+        with patch('os.link', side_effect=OSError('unavailable')):
             second = self.manager.create_backup(db, self.select_assets, app_lock=threading.RLock())
-            pooled = Path(first['path']).parent / '.objects' / item['sha256']
-            if pooled.exists():
-                copy.assert_not_called()
-            else:
-                self.assertEqual(copy.call_count,1)
-                self.assertEqual(Path(second['path'],'blobs',item['sha256']).read_bytes(),self.file().read_bytes())
+            self.assertEqual(second['report']['copied_objects'], 0)
+            self.assertEqual({p.name for p in Path(second['path']).iterdir()}, {'manifest.json', 'database.sqlite3'})
+            self.assertEqual((Path(first['path']).parents[1] / 'objects' / item['sha256']).read_bytes(), self.file().read_bytes())
         live = self.manager.root / item["path"]
         live.write_bytes(b"bad live data")
         self.assertTrue(self.manager.verify_backup(first["path"])["valid"])
         self.assertTrue(self.manager.verify_backup(second["path"])["valid"])
+
+    def test_v3_prune_preserves_shared_objects_and_legacy_readers(self):
+        import shutil
+        from management.backup_v3 import prune
+        item = self.manager.import_file(self.file())
+        database = self.db([item])
+        base = self.manager.root / 'backups'
+        snapshots = [self.manager.create_backup(database, self.select_assets, app_lock=threading.RLock()) for _ in range(2)]
+        self.assertEqual(prune(self.manager, base, [snapshots[0]['id']], apply=True)['objects'], 0)
+        for version in (1, 2):
+            legacy = self.base / f'legacy-{version}'
+            (legacy / 'blobs').mkdir(parents=True)
+            shutil.copyfile(Path(snapshots[1]['path'])/'database.sqlite3', legacy/'database.sqlite3')
+            shutil.copyfile(base/'objects'/item['sha256'], legacy/'blobs'/item['sha256'])
+            manifest = dict(snapshots[1]['manifest'], format=f'management-backup/{version}')
+            (legacy/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            target = self.base / f'restored-{version}'
+            self.manager.restore_backup(legacy, target)
+            self.assertEqual((target/item['path']).read_bytes(), b'synthetic evidence')
+        self.assertEqual(prune(self.manager, base, [snapshots[1]['id']])['objects'], 1)
+        self.assertTrue(self.manager.verify_backup(snapshots[1]['path'])['valid'])
+
+    def test_rehearsal_verifies_restored_original_and_reclaims_work(self):
+        from management.storage_maintenance import rehearse
+        folder = self.manager.root/'原文件'
+        folder.mkdir()
+        (folder/'lesson.txt').write_text('synthetic', encoding='utf-8')
+        database = self.db()
+        backup = self.manager.create_backup(database, self.select_assets, app_lock=threading.RLock())
+        evidence = rehearse(self.manager, backup['path'], self.base)
+        self.assertTrue(evidence['qt_opened'])
+        self.assertEqual(evidence['restored_originals'], 1)
+        self.assertFalse(list(self.base.glob('pm-restore-*')))
+        self.assertTrue((self.manager.root/'backups'/'checks'/(backup['id']+'.json')).is_file())
 
 
 if __name__ == "__main__":

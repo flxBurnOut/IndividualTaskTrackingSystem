@@ -49,7 +49,7 @@ class Store:
         if v[:2] == (3, 44) and v < (3, 44, 6) or v[:2] == (3, 50) and v < (3, 50, 7):
             raise BusinessError("sqlite_version", "SQLite 版本缺少 WAL 修复。")
         from .upgrade_storage import schema_upgrade
-        with schema_upgrade(self.root) as c:
+        with schema_upgrade(self.root, fresh_restore=allow_pending_restore and (self.root / 'restore_pending.json').is_file()) as c:
             c.executescript("""
                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS entities(

@@ -188,6 +188,23 @@ def test_new_data_space_has_no_fake_upgrade_backup(tmp_path, monkeypatch):
     assert not (tmp_path / upgrades.STATUS_FILE).exists()
 
 
+@pytest.mark.parametrize('snapshot', [True, False])
+def test_user_controls_v15_database_snapshot(tmp_path, monkeypatch, snapshot):
+    seed(tmp_path, monkeypatch, '1.4.2')
+    monkeypatch.setattr(management, '__version__', '1.5.0')
+    with pytest.raises(BusinessError, match='快照'):
+        Store(tmp_path)
+    assert upgrades.upgrade_plan(tmp_path)['recommended'] is True
+    upgrades.choose(tmp_path, snapshot, 2)
+    Store(tmp_path)
+    assert marker(tmp_path) == '1.5.0'
+    assert (tmp_path / upgrades.BACKUP_DIR).exists() is snapshot
+    assert upgrades.retain_count(tmp_path) == 2
+    assert not (tmp_path / upgrades.CHOICE_FILE).exists()
+    status = json.loads((tmp_path / upgrades.STATUS_FILE).read_text('utf-8'))
+    assert status['status'] == 'completed' and bool(status.get('snapshot')) == snapshot
+
+
 def test_concurrent_schema_start_is_rejected_without_mutation(tmp_path, monkeypatch):
     seed(tmp_path, monkeypatch)
     lock = upgrades.OwnerLock(tmp_path / 'schema-upgrade.lock')

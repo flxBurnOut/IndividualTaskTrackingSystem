@@ -3,12 +3,40 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QLabel, QPushButton,
-                              QScrollArea, QFrame, QWidget, QLayout)
+                              QScrollArea, QFrame, QWidget, QLayout, QCheckBox, QSpinBox, QDialogButtonBox)
 
 from . import __version__
 from .branding import APP_NAME
 from .gui_layout import ActionRow
 from .gui_settings_controls import SelectableText
+
+
+def confirm_database_upgrade(root):
+    from .upgrade_storage import upgrade_plan, choice_for, choose
+    plan = upgrade_plan(root)
+    if not plan or choice_for(Path(root), plan['from_version'], plan['to_version']):
+        return True
+    app = QApplication.instance() or QApplication([])
+    dialog = QDialog()
+    dialog.setWindowTitle('更新前的数据库快照')
+    layout = QVBoxLayout(dialog)
+    layout.addWidget(QLabel(f"更新到 {plan['to_version']}。{plan['reason']}"))
+    check = QCheckBox(f"保留本次纯数据库快照（约 {plan['bytes']/1024**2:.1f} MiB，原件和附件另行备份）")
+    check.setChecked(plan['recommended'])
+    layout.addWidget(check)
+    layout.addWidget(QLabel('更新成功后保留最近几份已完成的数据库快照'))
+    keep = QSpinBox()
+    keep.setRange(1, 100)
+    keep.setValue(plan['keep'])
+    layout.addWidget(keep)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return False
+    choose(root, check.isChecked(), keep.value())
+    return True
 
 
 def version_summary(state):
@@ -57,7 +85,7 @@ class UpdateDialog(QDialog):
             '2. 点击下方“退出并准备更新”，然后运行新版安装包。安装时核对原数据位置。\n'
             '3. 从更新后的快捷方式启动，继续使用已有记录、设置、资料和会话关联。\n'
             '4. 在 Codex 任务空闲后刷新 MCP 连接，并通过接口调用核验版本。\n\n'
-            '首次升级旧数据库前会自动保存数据库快照；资料原件留在原目录。'
+            '首次启动新版时会询问本次是否创建数据库快照，以及要保留的份数。'
             '需要完整业务备份时，可先在“设置 → 数据与高级”创建备份。安装器不会自动下载新版本。')
         steps.setWordWrap(True)
         content.addWidget(steps)

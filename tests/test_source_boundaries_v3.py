@@ -83,8 +83,8 @@ def test_managed_pdf_original_text_and_scan_images_survive_delete_backup_restore
     assert Path(opened['path']).read_bytes()==original_bytes
     assert 'sixty percent' in core.query('source_content',id=entity['id'])['text']
     expected={entity['data']['sha256'],extraction['text_sha256'],extraction['images'][0]['sha256']}
-    backup=cmd(core,'backup',{})
-    assert expected <= {item['sha256'] for item in backup['manifest']['assets']}
+    backup=cmd(core,'backup',{'include_cache':True})
+    assert expected <= {item['sha256'] for item in core.query('backup_manifest',path=backup['path'],section='assets')['items']}
     destination=tmp_path/'restored'
     cmd(core,'restore_backup',{'path':backup['path'],'target_dir':str(destination)})
     restored=Core(destination)

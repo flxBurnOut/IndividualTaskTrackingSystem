@@ -114,6 +114,26 @@ def test_generic_registered_command_unknown_rejection_and_typed_tool(business):
     assert core.query("list", type="task")["total"] == 2
 
 
+def test_backup_returns_small_receipt_and_paged_manifest_over_mcp(business,tmp_path):
+    core = business.core
+    folder = core.root/'原文件'
+    folder.mkdir(exist_ok=True)
+    for i in range(125):
+        (folder/f'lecture-{i}.txt').write_text('sample', encoding='utf-8')
+    async def scenario():
+        async with MCPClient(create_server(core.root,client=business)) as client:
+            saved = await client.call_tool('execute_command', {'name':'backup','payload':{},**guards(core)})
+            assert not saved.is_error, text(saved)
+            result = saved.structured_content['result']
+            assert 'manifest' not in result and size(result) < 4096
+            assert result['report']['original_count'] == 125
+            page = await client.call_tool('query_business',{'name':'backup_manifest',
+                'params':{'path':result['path'],'section':'originals','offset':100,'limit':25}})
+            assert not page.is_error, text(page)
+            assert len(page.structured_content['items']) == 25 and page.structured_content['next_offset'] is None
+    asyncio.run(scenario())
+
+
 def test_library_destinations_and_refile_are_available_through_actual_mcp(business,tmp_path):
     core=business.core
     owner=command(core,'create',{'type':'course','title':'Synthetic MCP archive course'})['entity']

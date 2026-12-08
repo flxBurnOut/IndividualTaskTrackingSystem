@@ -148,7 +148,14 @@ def _publish_new(temp: Path, destination: Path):
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect("file:" + quote(path.as_posix(), safe="/:") + "?mode=ro", uri=True, timeout=2)
+    value = path.as_posix()
+    if value.startswith('//?/UNC/'):
+        value = '//' + value[8:]
+    else:
+        value = value.removeprefix('//?/')
+    if value.startswith('//'):
+        value = '//' + value  # Keep the URI authority empty for Windows UNC paths.
+    conn = sqlite3.connect("file:" + quote(value, safe="/:") + "?mode=ro", uri=True, timeout=2)
     conn.execute("PRAGMA query_only=ON")
     conn.execute("PRAGMA trusted_schema=OFF")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -157,14 +164,17 @@ def _connect_readonly(path: Path) -> sqlite3.Connection:
 
 class ResourceManager:
     def __init__(self, data_dir: str | Path, reserve_bytes: int = 1024**3,
-                 staging_limit: int = 2 * 1024**3):
+                 staging_limit: int = 2 * 1024**3, *, read_only_source=False):
         if reserve_bytes < 0 or staging_limit <= 0:
             raise ValueError("invalid resource budgets")
         from .data_space import require_channel_dir
         self.root = require_channel_dir(data_dir)
-        self.root.mkdir(parents=True, exist_ok=True)
         self.reserve_bytes, self.staging_limit = reserve_bytes, staging_limit
         self._lock, self._reserved = threading.RLock(), 0
+        if read_only_source:
+            _plain_path(self.root / 'database.sqlite3', file=True)
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
         for name in ("blobs", "jobs", "backups", "exports", ".staging"):
             target = _plain_path(self.root / name)
             target.mkdir(exist_ok=True)
@@ -198,7 +208,10 @@ class ResourceManager:
     def _blob(self, sha256: str, *, verify: bool = True) -> Path:
         if not isinstance(sha256, str) or not SHA_PATTERN.fullmatch(sha256):
             raise ResourceError("INVALID_HASH", "资产哈希无效。")
-        path = _plain_path(self.root / "blobs" / sha256, file=True)
+        path = _plain_path(self.root / "blobs" / sha256)
+        if not path.is_file():
+            from .backup_v3 import local_object
+            path = local_object(self.root, sha256)
         if verify and _digest(path)[0] != sha256:
             raise ResourceError("HASH_MISMATCH", "不可变资产完整性检查失败。", {"sha256": sha256})
         return path
@@ -436,115 +449,11 @@ class ResourceManager:
         self._update_workspace(job_id, result)
         return result
 
-    def create_backup(self, database_path: str | Path,
-                      asset_selector: Callable[[sqlite3.Connection], Iterable[dict]], *,
-                      app_lock, metadata: dict | None = None, target_dir=None) -> dict:
-        """Snapshot + select exact assets while app_lock blocks migrations/GC.
-
-        No business transaction may be open on the supplied DB. File copies happen
-        after releasing app_lock. This version never GCs blobs; future GC must pin
-        manifest references until backup publication. The service checks business
-        relationships/schema through its own selector/restore validator.
-        """
-        database_path = _plain_path(database_path, file=True)
-        ident = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}"
-        base = _plain_path(Path(target_dir).absolute() if target_dir else self.root / "backups").resolve()
-        if not base.is_dir() or (base == self.root or self.root in base.parents) and base != self.root / "backups":
-            raise ResourceError("INVALID_DESTINATION", "请选择数据目录之外的备份目录，或使用内置备份目录。")
-        partial = _plain_path(base / f".{ident}.partial")
-        final = _plain_path(base / ident)
-        partial.mkdir()
-        (partial / "blobs").mkdir()
-        try:
-            from . import backup_originals
-            self._space(base, database_path.stat().st_size)
-            with self._reservation(min(CHUNK_SIZE, self.staging_limit), base):
-                with app_lock:
-                    source = _connect_readonly(database_path)
-                    target = sqlite3.connect(partial / "database.sqlite3")
-                    try:
-                        started = time.monotonic()
-                        def check_progress(*_):
-                            self._space(partial)
-                            if time.monotonic() - started > 30:
-                                raise ResourceError("BACKUP_TIMEOUT", "Database snapshot exceeded its time budget.")
-                        source.backup(target, pages=256, progress=check_progress, sleep=0.05)
-                        target.commit()
-                        assets = self._normalize_assets(asset_selector(target))
-                        registered = backup_originals.catalog(target)
-                    finally:
-                        target.close()
-                        source.close()
-            # The snapshot is closed before hashing or copying attachments.
-            db_hash, db_size = _digest(partial / "database.sqlite3")
-            originals, original_sources = backup_originals.inventory(self.root, registered)
-            business_hashes = {a['sha256'] for a in assets}
-            assets = self._normalize_assets([*assets, *originals])
-            pool = _plain_path(base / ".objects")
-            pool.mkdir(exist_ok=True)
-            probe = partial / ".link-probe"
-            probe.touch(exist_ok=False)
-            probe_link = partial / ".link-probe-copy"
-            try:
-                os.link(probe, probe_link)
-                use_pool = True
-            except OSError:
-                use_pool = False
-            finally:
-                probe_link.unlink(missing_ok=True)
-                probe.unlink(missing_ok=True)
-            total = sum(a["size"] for a in assets if not use_pool or not (pool / a["sha256"]).exists())
-            self._space(base, total)
-            with self._reservation(min(total, CHUNK_SIZE, self.staging_limit), base):
-                for item in assets:
-                    digest = item["sha256"]
-                    source = self._blob(digest, verify=False) if digest in business_hashes or digest not in original_sources else original_sources[digest]
-                    if source.stat().st_size != item["size"]:
-                        raise ResourceError("HASH_MISMATCH", "数据库快照的资产大小与文件不符。")
-                    if not use_pool:
-                        self._copy_verified(source, partial / "blobs" / digest, digest, item['size'])
-                        continue
-                    pooled = _plain_path(pool / item["sha256"])
-                    if not pooled.exists():
-                        temp = pool / f".{uuid.uuid4().hex}.partial"
-                        try:
-                            self._copy_verified(source, temp, item["sha256"], item["size"])
-                            with self._lock:
-                                if not pooled.exists():
-                                    os.replace(temp, pooled)
-                        finally:
-                            temp.unlink(missing_ok=True)
-                    if _digest(pooled) != (item["sha256"], item["size"]):
-                        raise ResourceError("HASH_MISMATCH", "Backup content pool integrity failed.")
-                    # A backup-private immutable content pool is separate from live
-                    # blobs. Same-volume links reuse bytes across backup versions;
-                    # each backup still contains directly readable regular files.
-                    member = partial / "blobs" / item["sha256"]
-                    try:
-                        os.link(pooled, member)
-                    except FileExistsError:
-                        raise
-                    except OSError:
-                        self._copy_verified(pooled, member, item["sha256"], item["size"])
-            if metadata and self._contains_secret_key(metadata):
-                raise ResourceError("UNSAFE_BACKUP_METADATA", "备份元数据不能包含运行令牌或凭据。")
-            manifest = {"format": "management-backup/2" if originals else "management-backup/1", "originals": originals, "id": ident, "created_at": time.time(),
-                        "database": {"sha256": db_hash, "size": db_size}, "assets": assets,
-                        "metadata": metadata or {}, "state": "complete"}
-            _write_json(partial / "manifest.json", manifest)
-            report = self.verify_backup(partial)
-            with self._lock:
-                if final.exists():
-                    raise ResourceError("ALREADY_EXISTS", "备份目标已存在。")
-                os.rename(partial, final)
-            return {"id": ident, "path": str(final), "manifest": manifest, "report": report, "state": "verified"}
-        except Exception:
-            # Preserve incomplete owned work for inspection; never list it complete.
-            try:
-                _write_json(partial / "incomplete.json", {"state": "failed", "id": ident}, replace=True)
-            except Exception:
-                pass
-            raise
+    def create_backup(self, database_path, asset_selector, *, app_lock, metadata=None, target_dir=None,
+                      include_cache=False, include_references=False):
+        from .backup_v3 import make
+        return make(self, database_path, asset_selector, app_lock=app_lock, metadata=metadata,
+                    target_dir=target_dir, include_cache=include_cache, include_references=include_references)
 
     @staticmethod
     def _contains_secret_key(data) -> bool:
@@ -569,12 +478,18 @@ class ResourceManager:
                 raise ResourceError("RESOURCE_LIMIT", "备份资产清单过大。")
         return sorted(indexed.values(), key=lambda x: x["sha256"])
 
-    def verify_backup(self, path: str | Path) -> dict:
+    def verify_backup(self, path: str | Path, *, sample=None) -> dict:
+        from .backup_v3 import access
+        with access(path):
+            return self._verify_backup(path, sample)
+
+    def _verify_backup(self, path, sample=None):
+        from . import backup_v3
         path = _plain_path(path)
         if (path / "incomplete.json").exists():
             raise ResourceError("INCOMPLETE_BACKUP", "备份未完成，不能恢复。")
         manifest = _read_json(path / "manifest.json")
-        if not isinstance(manifest, dict) or manifest.get("format") not in {"management-backup/1", "management-backup/2"} or manifest.get("state") != "complete":
+        if not isinstance(manifest, dict) or manifest.get("format") not in {"management-backup/1", "management-backup/2", backup_v3.FORMAT} or manifest.get("state") != "complete":
             raise ResourceError("INVALID_MANIFEST", "备份格式或状态无效。")
         try:
             assets = self._normalize_assets(manifest["assets"])
@@ -589,32 +504,46 @@ class ResourceManager:
         from .backup_originals import catalog, validated
         conn = _connect_readonly(db_path)
         try:
-            originals = validated(manifest, assets, catalog(conn) if manifest['format'] == 'management-backup/2' else {})
+            originals = validated(manifest, assets, catalog(conn) if manifest['format'] != 'management-backup/1' else {})
+            if manifest['format'] == backup_v3.FORMAT:
+                backup_v3.validate_snapshot(path, manifest, assets, conn)
             if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)] or conn.execute("PRAGMA foreign_key_check").fetchone():
                 raise ResourceError("INVALID_DATABASE", "数据库结构或外键验证失败。")
         except sqlite3.DatabaseError as exc:
             raise ResourceError("INVALID_DATABASE", "数据库备份无法读取。") from exc
         finally:
             conn.close()
-        for item in assets:
-            file = _plain_path(path / "blobs" / item["sha256"], file=True)
+        if sample is not None and (type(sample) is not int or not 1 <= sample <= 1000):
+            raise ResourceError('INVALID_PAGE', '抽查数量需要在 1 至 1000 之间。')
+        import random
+        selection = random.SystemRandom().sample(assets, sample) if sample and sample < len(assets) else assets
+        pool = backup_v3.repository(path) / 'objects' if manifest['format'] == backup_v3.FORMAT else path / 'blobs'
+        for item in selection:
+            file = _plain_path(pool / item["sha256"], file=True)
             if _digest(file) != (item["sha256"], item["size"]):
                 raise ResourceError("HASH_MISMATCH", "备份附件完整性检查失败。")
         return {"valid": True, "original_count":len(originals), "unregistered_original_count":sum(not row.get('registered') for row in originals), "asset_count": len(assets), "asset_bytes": sum(a["size"] for a in assets),
                 "database_bytes": db["size"], "database_check": "quick_check_and_foreign_keys",
-                "business_validation": "caller_required", "manifest": manifest}
+                "business_validation": "caller_required", "verified_objects": len(selection),
+                "verification": "full" if len(selection) == len(assets) else "sample", "manifest": manifest}
 
     def restore_backup(self, path: str | Path, target_dir: str | Path, *, validator=None) -> dict:
+        from .backup_v3 import access
+        with access(path):
+            return self._restore_backup(path, target_dir, validator)
+
+    def _restore_backup(self, path, target_dir, validator):
         """Verify completely, then publish into a nonexistent new data directory.
 
         The caller must set a fresh epoch and reconcile jobs/notifications before
         starting a service. Runtime discovery/credentials are never copied.
         """
         from .data_space import require_channel_dir
-        path, destination = _plain_path(path), require_channel_dir(target_dir)
+        from . import backup_v3
+        path, destination = _plain_path(path), require_channel_dir(_plain_path(target_dir))
         if destination.exists():
             raise ResourceError("ALREADY_EXISTS", "恢复只能写入不存在的新目录。")
-        report = self.verify_backup(path)
+        report = self._verify_backup(path)
         if validator:
             conn = _connect_readonly(path / "database.sqlite3")
             try:
@@ -630,7 +559,13 @@ class ResourceManager:
         stage = _plain_path(destination.parent / f".{destination.name}-restore-{uuid.uuid4().hex}.partial")
         total = report["database_bytes"] + report["asset_bytes"] + MAX_MANIFEST_BYTES
         originals = manifest.get('originals', [])
-        self._space(destination.parent, total + sum(a['size'] for a in originals))
+        v3 = manifest['format'] == backup_v3.FORMAT
+        pool = backup_v3.repository(path) / 'objects' if v3 else path / 'blobs'
+        if v3 and (destination == pool.parent or pool.parent in destination.parents):
+            raise ResourceError('INVALID_DESTINATION', '请选择备份内容池外的新恢复目录。')
+        canonical = {f['sha256'] for f in originals if f['registered']} if v3 else set()
+        excluded = sum(f['size'] for f in manifest['assets'] if f['sha256'] in canonical)
+        self._space(destination.parent, total - excluded + sum(f['size'] for f in originals + manifest.get('references', [])))
         with self._reservation(min(total, CHUNK_SIZE, self.staging_limit), destination.parent):
             stage.mkdir()
             (stage / "blobs").mkdir()
@@ -638,13 +573,18 @@ class ResourceManager:
                 db = manifest["database"]
                 self._copy_verified(path / "database.sqlite3", stage / "database.sqlite3", db["sha256"], db["size"])
                 for item in manifest["assets"]:
-                    self._copy_verified(path / "blobs" / item["sha256"], stage / "blobs" / item["sha256"], item["sha256"], item["size"])
+                    if item['sha256'] not in canonical:
+                        self._copy_verified(pool / item["sha256"], stage / "blobs" / item["sha256"], item["sha256"], item["size"])
                 from .library import ROOT_NAME
                 original_root = _native_path(stage / ROOT_NAME)
                 for item in originals:
                     original = _plain_path(original_root / item['path'])
                     original.parent.mkdir(parents=True, exist_ok=True)
-                    self._copy_verified(stage / "blobs" / item['sha256'], original, item['sha256'], item['size'])
+                    self._copy_verified(pool / item['sha256'], original, item['sha256'], item['size'])
+                    if v3 and item['registered']:
+                        original.chmod(0o444)
+                if v3:
+                    backup_v3.restore_metadata(self, stage, destination, pool, manifest)
                 _write_json(stage / "restore_pending.json", {"backup_id": manifest["id"], "state": "awaiting_service_reconciliation",
                             "requires_new_epoch": True, "requires_job_reconciliation": True})
                 if destination.exists():

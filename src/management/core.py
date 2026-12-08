@@ -23,7 +23,7 @@ ACADEMIC_COMMANDS = ['create_academic_term','assign_academic_term','switch_acade
 COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split_task", "attach_conversation", "correct_recovery_scope", "set_task_completion", "revise_plan", "delete_task", "restore_task", "apply_timetable", "set_recovery_task", "record_recovery_progress", "add_to_plan", "set_recurring_rule", "materialize_recurring", "add_source", "send_message", "submit_daily_review", "set_review_preferences", "attach_local_file", "create", "update", "move", "archive", "link", "unlink", "record_feedback", "create_plan",
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
-            "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "restore_backup", "export_asset", "adopt_artifact"]
+            "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "prune_backup", "restore_backup", "export_asset", "adopt_artifact"]
 
 
 def date_value(value, label="日期"):
@@ -86,6 +86,14 @@ class Core:
         return definitions
 
     def query(self, name, **p):
+        if name in {'backup_manifest', 'verify_backup', 'preview_backup_prune'}:
+            from . import backup_v3
+            if name == 'backup_manifest':
+                return backup_v3.manifest_page(p['path'], p.get('section', 'originals'), p.get('offset', 0), p.get('limit', 40))
+            if name == 'preview_backup_prune':
+                return backup_v3.prune(self.resources, p['target_dir'], p.get('snapshots', []))
+            report = self.resources.verify_backup(p['path'], sample=p.get('sample'))
+            return {k: v for k, v in report.items() if k != 'manifest'}
         if name=='candidate_actions':
             from .context_candidates import page
             return page(self,p)
@@ -394,7 +402,7 @@ class Core:
             raise BusinessError("request_limit", "请求过大，请将大内容存为资料附件。")
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
 
-        io_command = name in {"register_original","add_source", "import_asset", "refile_source", "backup", "restore_backup", "export_asset"}
+        io_command = name in {"register_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset"}
 
         def check(c, *, check_revision=True):
             state = self.store.state(c)
@@ -550,18 +558,22 @@ class Core:
         if name == "backup":
             from .backup_originals import select_assets
             from . import __version__
-            backup = self.resources.create_backup(self.store.path, select_assets, app_lock=self.store.lock, target_dir=p.get('target_dir'), metadata={"app_version": __version__, "operation_id": p.get("_operation_id")})
-            if p.get('summary_only') is not True:
-                return backup
-            return {key: value for key, value in backup.items() if key not in ('manifest','report')} | {
-                'report': {key: value for key, value in backup['report'].items() if key != 'manifest'}}
+            backup = self.resources.create_backup(self.store.path, select_assets, app_lock=self.store.lock,
+                target_dir=p.get('target_dir'), include_cache=p.get('include_cache') is True,
+                include_references=p.get('include_references') is True,
+                metadata={"app_version": __version__, "operation_id": p.get("_operation_id")})
+            return {key: value for key, value in backup.items() if key != 'manifest'}
+        if name == 'prune_backup':
+            from .backup_v3 import prune
+            if p.get('confirm') is not True:
+                raise BusinessError('confirmation_required', '请确认预览中要删除的快照和无引用对象。')
+            return prune(self.resources, p['target_dir'], p.get('snapshots', []), apply=True)
         if name == "restore_backup":
             target = Path(p["target_dir"]).resolve()
             if target == self.root or self.root in target.parents:
                 raise BusinessError("validation", "恢复位置必须是当前数据空间之外的新目录。")
             result = self.resources.restore_backup(p["path"], target)
-            if p.get('summary_only') is True:
-                result['report'].pop('manifest', None)
+            result['report'].pop('manifest', None)
             restored = Store(target, allow_pending_restore=True)
             with restored.connect() as c:
                 c.execute("BEGIN IMMEDIATE")
@@ -1000,7 +1012,7 @@ class Core:
                     raise BusinessError("validation", "包成员必须是已有资料版本。")
                 entries.append({"path": path, "asset_id": e["id"], "sha256": e["data"]["sha256"], "size": e["data"]["size"]})
             return {"entity": self._create(c, {"type": "bundle", "title": p["title"], "data": {"entries": entries}}, rid)}
-        if name in {"backup", "restore_backup", "export_asset"}:
+        if name in {"backup", "prune_backup", "restore_backup", "export_asset"}:
             self.store.change(c, rid, name)
             return prepared
         if name == "adopt_artifact":

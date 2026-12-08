@@ -187,12 +187,13 @@ class Client:
         return response
 
     def query(self, name, **params):
+        timeout = 900 if name in {'verify_backup', 'preview_backup_prune'} else 300 if name == 'library_folder' else 100 if name in {'next_context_step','read_material','read_material_batch'} else 35
         try:
-            return self._remember(self._request('query', name, params, timeout=300 if name=='library_folder' else 100 if name in {'next_context_step','read_material','read_material_batch'} else 35))
+            return self._remember(self._request('query', name, params, timeout=timeout))
         except ClientError as error:
             if error.code in {'connection_lost', 'unauthorized', 'service_unavailable'}:
                 self._connect()
-                return self._remember(self._request('query', name, params, timeout=300 if name=='library_folder' else 100 if name in {'next_context_step','read_material','read_material_batch'} else 35))
+                return self._remember(self._request('query', name, params, timeout=timeout))
             raise
 
     def state(self):

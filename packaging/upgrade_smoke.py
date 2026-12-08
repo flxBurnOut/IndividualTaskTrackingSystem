@@ -55,10 +55,12 @@ def synthetic_path(path):
 
 
 class OwnedService:
-    def __init__(self, executable, data, *, resume_token=None, request_version=None):
+    def __init__(self, executable, data, *, resume_token=None, request_version=None, snapshot=False):
         self.executable, self.data = Path(executable).resolve(), synthetic_path(data)
         self.request_version = request_version
         self.arguments = [str(self.executable), '--service', '--data-dir', str(self.data)]
+        if snapshot:
+            self.arguments += ['--upgrade-snapshot', 'create']
         if resume_token is not None:
             self.arguments += ['--resume-update', resume_token]
         self.process = subprocess.Popen(self.arguments, stdin=subprocess.DEVNULL,
@@ -266,7 +268,7 @@ async def run(args):
         report['fixture_identity'] = identifiers
         report['checks']['legacy_seed_includes_history_binding_settings_and_material'] = True
 
-        new = OwnedService(new_package / 'PersonalManagementService.exe', data)
+        new = OwnedService(new_package / 'PersonalManagementService.exe', data, snapshot=True)
         owned.append(new)
         state = new.wait_ready(current=True)
         assert state['service_contract']['app_version'] == __version__

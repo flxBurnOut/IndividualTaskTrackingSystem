@@ -11,6 +11,9 @@ from .branding import APP_NAME
 def main():
     parser = argparse.ArgumentParser(description=APP_NAME + ' · 原生界面与 Codex 共用同一业务服务')
     parser.add_argument('--data-dir', type=Path)
+    parser.add_argument('--storage-maintenance', nargs=argparse.REMAINDER, help='资料备份、核验和恢复演练')
+    parser.add_argument('--upgrade-snapshot', choices=['create', 'skip'], help='本次更新前创建或跳过纯数据库快照')
+    parser.add_argument('--keep-upgrade-snapshots', type=int, help='自动保留最近的已完成升级快照份数')
     parser.add_argument('--verify-ui', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--choose-data', action='store_true')
     parser.add_argument('--launch-codex', action='store_true', help='兼容入口：打开软件并自动准备已启用的 Codex 连接')
@@ -43,6 +46,15 @@ def main():
         args.data_dir = require_channel_dir(args.data_dir if args.data_dir is not None else default_data_dir(), inspect_runtime=not bool(args.mcp_config))
     except BetaIsolationError as error:
         parser.error(str(error))
+    if args.storage_maintenance is not None:
+        from .storage_maintenance import main as maintain
+        return maintain(['--source', str(args.data_dir), *args.storage_maintenance])
+    if args.upgrade_snapshot:
+        from .upgrade_storage import choose, retain_count
+        choose(args.data_dir, args.upgrade_snapshot == 'create',
+               args.keep_upgrade_snapshots if args.keep_upgrade_snapshots is not None else retain_count(args.data_dir))
+    elif args.keep_upgrade_snapshots is not None:
+        parser.error('--keep-upgrade-snapshots 需要与 --upgrade-snapshot 一起指定')
     if args.demo_date and not args.seed_demo:
         parser.error('--demo-date 必须与 --seed-demo 一起使用')
     # Frozen Python does not honor PYTHONUTF8; these machine-readable outputs
@@ -127,6 +139,9 @@ def main():
         return 0
     from .installation_state import resume_after_update
     try:
+        from .gui_update import confirm_database_upgrade
+        if not confirm_database_upgrade(args.data_dir):
+            return 0
         resume_after_update(args.data_dir)
     except (ValueError, OSError) as error:
         from PySide6.QtWidgets import QApplication, QMessageBox
