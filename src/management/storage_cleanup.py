@@ -101,9 +101,9 @@ def file_info(core,c,p):
         AND coalesce(json_extract(data,'$.local_file_state'),'')!='cleared' AND (json_extract(data,'$.sha256')=?
         OR EXISTS(SELECT 1 FROM json_each(e.data,'$.entries') WHERE json_extract(value,'$.sha256')=?))""",(entity['id'],sha,sha)).fetchone()[0]
     same=c.execute('SELECT count(*) FROM library_files WHERE entity_id!=? AND relative_path=? COLLATE NOCASE',(entity['id'],f['relative_path'])).fetchone()[0]
-    alternative=c.execute('SELECT relative_path FROM library_files WHERE entity_id!=? AND sha256=? AND relative_path!=? COLLATE NOCASE',
+    alternative=c.execute('SELECT * FROM library_files WHERE entity_id!=? AND sha256=? AND relative_path!=? COLLATE NOCASE',
                           (entity['id'],sha,f['relative_path'])).fetchall()
-    alternate=any(_archive_path(core.root/library.ROOT_NAME/r[0]).is_file() for r in alternative)
+    alternate=any(original_storage.file_state(core.root,dict(r))[0]=='ok' for r in alternative)
     links=[dict(r) for r in c.execute("""SELECT DISTINCT e.id,e.type,e.title FROM entities e WHERE
         e.id IN (SELECT source_id FROM links WHERE target_id=? UNION SELECT target_id FROM links WHERE source_id=?
         UNION SELECT parent_id FROM entities WHERE id=? UNION SELECT json_extract(data,'$.source_owner_id') FROM entities WHERE id=?)
@@ -118,7 +118,7 @@ def file_info(core,c,p):
     token=hashlib.sha256(encode([entity['id'],entity['version'],f['relative_path'],sha,sorted(r['id'] for r in links),
                                  others,same,alternate,backed]).encode()).hexdigest()
     return {**f,'version':entity['version'],'title':entity['title'],'archived':entity['archived'],'preview_token':token,
-            'links':links,'other_records':others,'shared_path':bool(same),'alternate':alternate,
+            'links':links,'other_records':others,'shared_path':bool(same),'alternate':alternate,'other_paths':len(alternative),
             'backed_up':backed,'backup_snapshot':str(path) if path else None,'releasable_bytes':free}
 
 
@@ -133,6 +133,11 @@ def prepare_file(core,p):
             raise BusinessError('storage_changed','文件关联或备份状态已变化，请重新预览。')
         if entity['archived'] and mode not in ('restore','purge') or mode=='restore' and not entity['archived']:
             raise BusinessError('storage_state','文件状态已变化，请刷新列表。')
+        if mode in ('purge','clear','reference') and info['other_paths'] and not info['shared_path']:
+            other=c.execute('SELECT * FROM library_files WHERE sha256=? AND relative_path!=? COLLATE NOCASE',
+                            (info['sha256'],info['relative_path']))
+            if not any(original_storage.file_state(core.root,dict(r),force=True)[0]=='ok' for r in other):
+                raise BusinessError('shared_original_changed','共用此内容的其他路径缺失或已被修改，请先核对其他引用。')
         if mode=='purge' and c.execute('SELECT 1 FROM entities WHERE parent_id=?',(entity['id'],)).fetchone():
             raise BusinessError('has_children','此资料仍有下属记录，请先调整归属。')
     if mode in ('clear','purge') and not info['backup_snapshot']:

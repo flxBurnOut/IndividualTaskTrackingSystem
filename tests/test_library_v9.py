@@ -88,6 +88,27 @@ def test_migration_demands_restore_proof_and_is_repeatable(tmp_path):
     assert migrate(core.resources,snap,apply=True)['duplicate_objects']==0
 
 
+def test_offline_cutover_from_old_version_keeps_snapshot_and_original(tmp_path,monkeypatch):
+    import management
+    from management.storage_maintenance import rehearse
+    from management.storage_migration import migrate
+    from management import upgrade_storage
+    monkeypatch.setattr(management,'__version__','1.4.2')
+    core=Core(tmp_path/'space')
+    entity=migrated(core,tmp_path)
+    path=Path(core.query('open_resource',id=entity['id'])['path'])
+    vault=tmp_path/'external';vault.mkdir()
+    snapshot=Path(cmd(core,'backup',{'target_dir':str(vault)})['path'])
+    rehearse(core.resources,snapshot,tmp_path)
+    monkeypatch.setattr(management,'__version__','1.5.0')
+    with pytest.raises(ResourceError,match='升级数据库'):
+        migrate(core.resources,snapshot,apply=True)
+    result=migrate(core.resources,snapshot,apply=True,upgrade_snapshot=True,keep=3)
+    assert result['duplicate_objects']==1 and path.is_file()
+    assert len(list((core.root/upgrade_storage.BACKUP_DIR).glob('*/database.sqlite3')))==1
+    assert upgrade_storage.retain_count(core.root)==3
+
+
 def test_busy_and_windows_sharing_gate_leave_record_and_path_untouched(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from management import original_storage
@@ -120,6 +141,36 @@ def test_worker_discards_parse_if_original_changes(tmp_path,monkeypatch):
     assert not (tmp_path/'text.txt').exists()
 
 
+@pytest.mark.skipif(os.name!='nt',reason='Windows sharing contract')
+def test_external_viewer_denies_delete_without_changing_catalog(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+    core,owner,entity,path=owned_original(tmp_path)
+    api=ctypes.WinDLL('kernel32',use_last_error=True)
+    api.CreateFileW.argtypes=(wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,wintypes.LPVOID,wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE)
+    api.CreateFileW.restype=wintypes.HANDLE
+    api.CloseHandle.argtypes=(wintypes.HANDLE,)
+    handle=api.CreateFileW(str(path),0x80000000,1,None,3,0x80,None)
+    assert handle!=ctypes.c_void_p(-1).value
+    try:
+        with pytest.raises(BusinessError) as error:archive_command(core,entity,'移动测试')
+        assert error.value.code=='file_in_use'
+        assert core.query('get',id=entity['id'])['entity']==entity and path.exists()
+    finally:api.CloseHandle(handle)
+
+
+def test_restore_from_backup_preserves_an_external_edit(tmp_path):
+    core,owner,entity,path=owned_original(tmp_path)
+    vault=tmp_path/'vault';vault.mkdir()
+    snap=cmd(core,'backup',{'target_dir':str(vault)})['path']
+    original=path.read_bytes()
+    path.chmod(0o666);path.write_bytes(b'external edit')
+    info=core.query('original_status',id=entity['id'],force=True)
+    result=cmd(core,'resolve_original',{'id':entity['id'],'version':entity['version'],'action':'restore',
+                                        'snapshot':snap,'observed_sha256':info['observed_sha256']})
+    assert path.read_bytes()==original and Path(result['saved_external_edit']).read_bytes()==b'external edit'
+
+
 def test_storage_filters_recycle_restore_clear_and_permanent(tmp_path):
     from management.storage_maintenance import rehearse
     core,owner,first,path=owned_original(tmp_path)
@@ -140,6 +191,10 @@ def test_storage_filters_recycle_restore_clear_and_permanent(tmp_path):
     assert info['backed_up'] and any(r['id']==owner['id'] for r in info['links'])
     act(first,'trash')
     assert not path.exists() and core.query('storage_files',trash=True)['items'][0]['entity_id']==first['id']
+    core.query('library_folder',owner_id=owner['id'])
+    with pytest.raises(BusinessError,match='回收站'):
+        core.query('open_resource',id=first['id'])
+    assert not path.exists()
     act(first,'restore')
     assert path.read_bytes()==b'Synthetic immutable lesson'
     with pytest.raises(BusinessError,match='确认'):

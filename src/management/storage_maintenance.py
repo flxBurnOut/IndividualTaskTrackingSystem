@@ -81,6 +81,8 @@ def main(argv=None):
     migration = commands.add_parser('migrate')
     migration.add_argument('--snapshot', type=Path, required=True)
     migration.add_argument('--apply', action='store_true')
+    migration.add_argument('--upgrade-snapshot', choices=['create','skip'], help='离线切换旧数据空间时的数据库快照选择')
+    migration.add_argument('--keep', type=int, default=3)
     args = parser.parse_args(argv)
     manager = ResourceManager(args.source, read_only_source=True)
     if args.operation == 'backup':
@@ -93,7 +95,8 @@ def main(argv=None):
         result.pop('manifest')
     elif args.operation == 'migrate':
         from .storage_migration import migrate
-        result = migrate(manager,args.snapshot,apply=args.apply)
+        choice=None if args.upgrade_snapshot is None else args.upgrade_snapshot=='create'
+        result = migrate(manager,args.snapshot,apply=args.apply,upgrade_snapshot=choice,keep=args.keep)
     else:
         result = rehearse(manager, args.snapshot, args.work_parent)
     print(json.dumps(result, ensure_ascii=False))

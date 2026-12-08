@@ -138,6 +138,9 @@ def command_access(core, name, payload):
         return
     with core.store.connect() as conn:
         row = entity_row(conn, payload.get('id'))
+        if not row and name=='storage_file':
+            trashed=conn.execute('SELECT * FROM storage_trash WHERE entity_id=?',(payload.get('id'),)).fetchone()
+            row=dict(trashed) if trashed else None
         write = name != 'export_asset'
         if write:
             check_jobs(conn, row)

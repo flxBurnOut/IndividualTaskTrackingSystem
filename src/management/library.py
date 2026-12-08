@@ -267,7 +267,10 @@ def register(c,entity,published):
 @serialized
 def materialize(core,entity):
     # Callers may hold an entity snapshot from before a completed refile.
-    with core.store.connect() as c: entity=core.store.get(c,entity['id'])
+    with core.store.connect() as c:
+        entity=core.store.get(c,entity['id'])
+        if entity['archived'] and c.execute('SELECT 1 FROM storage_trash WHERE entity_id=?',(entity['id'],)).fetchone():
+            raise BusinessError('in_recycle_bin','请先在存储与清理的回收站中恢复此资料。')
     data=entity['data']
     if entity['type']!='asset' or not data.get('sha256'):
         raise BusinessError('not_file','此记录不是已保存的原文件。')
@@ -428,7 +431,8 @@ def browse(core,p):
         raise BusinessError('validation','文件夹分页范围应为 1 到 100 项。')
     path=folder_path(core,owner_id)
     with core.store.connect() as c:
-        where="e.type='asset' AND json_extract(e.data,'$.sha256') IS NOT NULL";args=[]
+        where="""e.type='asset' AND json_extract(e.data,'$.sha256') IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM storage_trash t WHERE t.entity_id=e.id)""";args=[]
         if owner_id:
             scope='WITH RECURSIVE scope(id) AS (SELECT ? UNION SELECT e.id FROM entities e JOIN scope s ON e.parent_id=s.id) '
             where+=' AND (json_extract(e.data,\'$.source_owner_id\') IN (SELECT id FROM scope) OR e.parent_id IN (SELECT id FROM scope) OR EXISTS (SELECT 1 FROM links l WHERE l.target_id=e.id AND l.source_id IN (SELECT id FROM scope)))'

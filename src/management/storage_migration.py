@@ -23,7 +23,7 @@ def proof_for(snapshot):
     return manifest
 
 
-def migrate(manager, snapshot, *, apply=False):
+def migrate(manager, snapshot, *, apply=False, upgrade_snapshot=None, keep=3):
     root = manager.root
     snapshot = _plain_path(snapshot)
     base = backup_v3.repository(snapshot)
@@ -39,7 +39,12 @@ def migrate(manager, snapshot, *, apply=False):
             with closing(_connect_readonly(root/'database.sqlite3')) as c, closing(_connect_readonly(snapshot/'database.sqlite3')) as old:
                 if Store.meta(c, 'epoch') != Store.meta(old, 'epoch'):
                     raise ResourceError('SPACE_MISMATCH', '恢复演练对应另一数据空间。')
-                if apply and tuple(map(int, Store.meta(c, 'framework_version').split('.'))) < (1,5,0):
+                previous = Store.meta(c,'framework_version')
+                from . import __version__
+                if previous and tuple(map(int,previous.split('.'))) > tuple(map(int,__version__.split('.'))):
+                    raise ResourceError('NEWER_DATA_SPACE','请选择可读取此数据版本的软件。')
+                needs_upgrade = previous is None or tuple(map(int,previous.split('.'))) < (1,5,0)
+                if apply and needs_upgrade and upgrade_snapshot is None:
                     raise ResourceError('UPGRADE_REQUIRED', '先使用新版按所选快照策略升级数据库，再迁移原件。')
                 catalog = backup_originals.catalog(c)
                 chunks = manager._normalize_assets(backup_originals.cache_assets(c))
@@ -75,6 +80,10 @@ def migrate(manager, snapshot, *, apply=False):
                       'duplicate_objects':len(duplicates),'duplicate_bytes':sum(duplicates.values()),
                       'cache_objects':len(chunks), 'cache_bytes':sum(f['size'] for f in chunks)}
             if apply:
+                if needs_upgrade:
+                    from .upgrade_storage import choose
+                    choose(root,upgrade_snapshot,keep)
+                    Store(root)
                 cache.mkdir(parents=True, exist_ok=True)
                 for sha,size,src,dest in cache_work:
                     movable = src.parent == root/'blobs' and sha not in business and sha not in locations

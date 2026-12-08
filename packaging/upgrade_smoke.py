@@ -202,7 +202,7 @@ def tables(path, layout=None):
 def asset_files(data):
     excluded = {'database.sqlite3', 'database.sqlite3-wal', 'database.sqlite3-shm',
                 'runtime.json', 'diagnostic.log', 'service.lock', 'schema-upgrade.lock',
-                'update_pending.json', 'upgrade-state.json', 'gui.lock', 'tray.lock',
+                'update_pending.json', 'upgrade-state.json', 'upgrade-retention.json', 'gui.lock', 'tray.lock',
                 'tray-status.json', 'tray-status.json.new'}
     return {str(path.relative_to(data)): digest(path) for path in data.rglob('*')
             if path.is_file() and str(path.relative_to(data)) not in excluded
@@ -277,6 +277,8 @@ async def run(args):
         assert asset_files(data) == before_files, 'Original files changed during upgrade'
         receipt = json.loads((data / 'upgrade-state.json').read_text('utf-8'))
         assert receipt['status'] == 'completed' and receipt['backup_scope'] == 'database_only'
+        assert json.loads((data/'upgrade-retention.json').read_text('utf-8'))['keep']==3
+        assert not (data/'upgrade-options.json').exists()
         assert receipt['to_version'] == __version__ and receipt['assets'] == 'retained_at_original_paths'
         snapshot = (data / receipt['snapshot']).resolve()
         assert snapshot.is_relative_to(data / 'upgrade-backups')
