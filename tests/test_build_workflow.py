@@ -139,6 +139,21 @@ def test_bulk_cleanup_requires_plan_and_rejects_protected_paths(tmp_path):
     assert sentinel.read_text() == 'personal'
 
 
+def test_p0_history_preserves_rollback_and_checks_preview_contents(tmp_path):
+    keep=tmp_path/'release'/'PersonalManagement-1.4.2';keep.mkdir(parents=True)
+    old=tmp_path/'release'/'PersonalManagement-1.4.1';old.mkdir()
+    item=old/'fixture.txt';item.write_text('one','utf-8')
+    protected=tmp_path/'data-previous-20260923';protected.mkdir()
+    plan=tmp_path/'.build'/'reports'/'maintenance'/'history.json'
+    preview=maintenance.prune(False,tmp_path,scope='p0-history')
+    assert preview['directories']==[str(old.relative_to(tmp_path))]
+    workflow.write_json(plan,preview)
+    item.write_text('changed','utf-8')
+    with pytest.raises(ValueError,match='changed'):
+        maintenance.prune(True,tmp_path,scope='p0-history',plan=plan)
+    assert item.exists() and keep.exists() and protected.exists()
+
+
 @pytest.mark.parametrize('active', [False, True])
 def test_organize_groups_assets_and_preserves_active_runtime_path(tmp_path, monkeypatch, active):
     folder = workflow.version_directory('1.2.3', tmp_path)

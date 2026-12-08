@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -87,20 +89,88 @@ def cleanup_candidates(root=ROOT):
     return sorted(set(values))
 
 
+def p0_history_candidates(root):
+    """December storage review: preserve rollback images, migration logs and backups."""
+    import tomllib
+    from management import __version__
+    release=root/'release'
+    keep={'1.0.2','1.3.9','1.4.2',__version__}
+    protected=set()
+    pointer=release/'active-runtime.txt'
+    if pointer.is_file():
+        protected.add((release/pointer.read_text('ascii').strip()).resolve())
+    config=root/'data'/'Codex事务助手'/'.codex'/'config.toml'
+    if config.is_file():
+        for settings in tomllib.loads(config.read_text('utf-8-sig')).get('mcp_servers',{}).values():
+            value=settings.get('command')
+            if isinstance(value,str) and Path(value).is_absolute():protected.add(Path(value).resolve())
+    result=[]
+    if release.is_dir():
+        for folder in release.iterdir():
+            match=re.fullmatch(r'PersonalManagement-(\d+\.\d+\.\d+)',folder.name)
+            if (match and match[1] not in keep and tuple(map(int,match[1].split('.')))<(1,4,2)
+                    and not any(p.is_relative_to(folder.resolve()) for p in protected)):
+                result.append(checked_path(folder,release))
+    build=root/'.build'
+    cutoff=dt.datetime(2026,10,1).timestamp()
+    if build.is_dir():
+        for folder in build.iterdir():
+            name=folder.name.lower()
+            if (not folder.is_dir() or folder.is_symlink() or folder.is_junction() or folder.stat().st_mtime>=cutoff
+                    or name.startswith(('pre-','migration-','native-ipc','legacy-')) or 'real-copy' in name or 'backup' in name):
+                continue
+            generated_test = name=='upgrade-contract-tests' or re.fullmatch(
+                r'(?:v14-resources|shared-generate-(?:isolated|frozen))-\d{8}-\d{6}',name)
+            if generated_test or re.search(r'(?:^|-)(?:live|e2e|probe|visual|ui|fixture|smoke|review|audit|verification|preflight|baseline|handoff|synthetic|qt-gc)(?:-|$)',name):
+                result.append(checked_path(folder,build))
+    result.extend(checked_path(p,root) for p in root.glob('.tmp-gui-v142-20260926-*') if p.is_dir())
+    return sorted(set(result))
+
+
+def tree_stamp(path):
+    """Bind a reviewed deletion to file names, identity, size and modification time."""
+    h=hashlib.sha256()
+    total=files=0
+    def fail(error):raise error
+    for parent,dirs,names in path.walk(on_error=fail):
+        dirs.sort();names.sort()
+        for entries,is_file in ((dirs,False),(names,True)):
+            for name in entries:
+                member=parent/name
+                if member.is_symlink() or member.is_junction():
+                    raise ValueError('Linked entry in reviewed cleanup directory: '+str(member))
+                stat=member.stat()
+                h.update(json.dumps([member.relative_to(path).as_posix(),stat.st_ino,stat.st_size,stat.st_mtime_ns],
+                                    ensure_ascii=True,separators=(',',':')).encode())
+                if is_file:
+                    files+=1;total+=stat.st_size
+    return {'sha256':h.hexdigest(),'files':files,'bytes':total}
+
+
 def prune(apply=False, root=ROOT, scope='all-generated', plan=None):
     root = Path(root).resolve()
     removed, blocked, freed = [], [], 0
-    candidates = cleanup_candidates(root)
+    history = scope == 'p0-history'
+    candidates = p0_history_candidates(root) if history else cleanup_candidates(root)
+    stamps={}
     if plan is not None:
         plan = checked_path(plan, root / '.build' / 'reports' / 'maintenance')
-        selected = json.loads(plan.read_text('utf-8'))['directories']
+        preview=json.loads(plan.read_text('utf-8'))
+        selected=preview['directories']
         if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected):
             raise ValueError('Invalid cleanup plan')
         requested = [checked_path(root / item, root) for item in selected]
         if not set(requested).issubset(set(candidates)):
             raise ValueError('Plan includes a protected, moved or unrecognized directory; inspect again')
         candidates = requested
-    elif apply and scope == 'all-generated':
+        if history:
+            if preview.get('scope')!='p0-history':
+                raise ValueError('P0 cleanup requires its matching reviewed preview')
+            for path in candidates:
+                key=str(path.relative_to(root))
+                if tree_stamp(path)!=preview.get('stamps',{}).get(key):
+                    raise ValueError('Directory changed since preview: '+key)
+    elif apply and scope in {'all-generated','p0-history'}:
         raise ValueError('Bulk cleanup requires an explicitly reviewed --plan file')
     processes = scoped_processes(root)
     for path in candidates:
@@ -113,9 +183,13 @@ def prune(apply=False, root=ROOT, scope='all-generated', plan=None):
             continue
         if apply:
             freed += remove_generated(path, root, process_records=processes)
+        elif history:
+            stamps[str(path.relative_to(root))]=tree_stamp(path)
         removed.append(str(path.relative_to(root)))
-    return {'applied': apply, 'directories': removed, 'blocked': blocked, 'freed_bytes': freed,
-            'kept': ['data', 'pre-upgrade backups', 'migration records', 'toolchain and license cache', 'release versions >= 1.0']}
+    return {'applied': apply, 'scope':scope,'directories': removed, 'blocked': blocked, 'freed_bytes': freed,
+            'stamps':stamps,
+            'kept': ['data', 'pre-upgrade backups', 'migration records', 'toolchain and license cache',
+                     'active and rollback releases' if history else 'release versions >= 1.0']}
 
 
 def organize(apply=False, root=ROOT):
@@ -188,16 +262,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('stop-legacy-tests', 'prune', 'organize'))
     parser.add_argument('--apply', action='store_true')
-    parser.add_argument('--scope', choices=('all-generated', 'obsolete-releases'), default='all-generated')
+    parser.add_argument('--scope', choices=('all-generated', 'obsolete-releases','p0-history'), default='all-generated')
     parser.add_argument('--plan', type=Path, help='Restrict bulk cleanup to a reviewed preview JSON')
     args = parser.parse_args()
     result = (prune(args.apply, scope=args.scope, plan=args.plan) if args.action == 'prune' else
               {'stop-legacy-tests': stop_legacy_tests, 'organize': organize}[args.action](args.apply))
     label = args.action + ('-' + args.scope if args.action == 'prune' else '')
+    if args.action=='prune' and args.scope=='p0-history' and args.apply:
+        label+='-applied'
     path = ROOT / '.build' / 'reports' / 'maintenance' / (label + '.json')
     write_json(path, result)
     if isinstance(result, dict) and 'directories' in result:
-        print(json.dumps({**{k: v for k, v in result.items() if k != 'directories'},
+        print(json.dumps({**{k: v for k, v in result.items() if k not in {'directories','stamps'}},
                           'directory_count': len(result['directories']), 'report': str(path)}, ensure_ascii=False))
     else:
         print(json.dumps(result, ensure_ascii=False, indent=2))
