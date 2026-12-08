@@ -18,6 +18,17 @@ class _Worker(QObject):
         self.data_dir = data_dir
         self.client_factory = client_factory
         self.client = None
+        self.gui_thread = QThread.currentThread()
+
+    @Slot()
+    def retire(self):
+        # A Python QObject destructor may acquire the GIL while Qt holds its
+        # connection mutex. Delete on the GUI thread, where connections and
+        # widgets are also updated. This slot runs after the last accepted call.
+        worker_thread = self.thread()
+        self.moveToThread(self.gui_thread)
+        worker_thread.quit()
+        self.deleteLater()
 
     @Slot(int, str, str, object)
     def execute(self, serial: int, method: str, name: str, arguments: dict):
@@ -70,6 +81,7 @@ class ServiceBridge(QObject):
     """
     requested = Signal(int, str, str, object)
     mutation_requested = Signal(int, str, str, object)
+    retire_workers = Signal()
     activity = Signal(bool)
     failed = Signal(object)
 
@@ -77,19 +89,20 @@ class ServiceBridge(QObject):
         manager = install_gui_gc()
         super().__init__(parent)
         self._closing = False
+        self._retiring = False
         self.data_dir = data_dir
         self.thread = QThread(self)
         self.worker = _Worker(data_dir, client_factory)
         self.worker.moveToThread(self.thread)
         self.requested.connect(self.worker.execute)
         self.worker.completed.connect(self._complete)
-        self.thread.finished.connect(self.worker.deleteLater)
+        self.retire_workers.connect(self.worker.retire)
         self.mutation_thread = QThread(self)
         self.mutation_worker = _Worker(data_dir, client_factory)
         self.mutation_worker.moveToThread(self.mutation_thread)
         self.mutation_requested.connect(self.mutation_worker.execute)
         self.mutation_worker.completed.connect(self._complete)
-        self.mutation_thread.finished.connect(self.mutation_worker.deleteLater)
+        self.retire_workers.connect(self.mutation_worker.retire)
         self.callbacks: dict[int, tuple[Callable | None, Callable | None]] = {}
         self.command_contexts = {}
         self.uncertain_writes = {}
@@ -169,20 +182,21 @@ class ServiceBridge(QObject):
             try:
                 self.activity.emit(bool(self.callbacks))
             finally:
-                if self._closing and not self.callbacks:
-                    self.thread.quit()
-                    self.mutation_thread.quit()
+                self._retire_if_idle()
 
     def workers_running(self):
         return self.thread.isRunning() or self.mutation_thread.isRunning()
 
     def request_stop(self):
         self._closing = True
+        self._retire_if_idle()
+
+    def _retire_if_idle(self):
         # Accepted operations and their receipts finish before either worker
         # event loop exits. Quitting immediately would drop queued mutations.
-        if not self.callbacks:
-            self.thread.quit()
-            self.mutation_thread.quit()
+        if self._closing and not self.callbacks and not self._retiring:
+            self._retiring = True
+            self.retire_workers.emit()
 
     def close(self, timeout_ms=1000):
         # The owner must retain the bridge until both threads actually stop.

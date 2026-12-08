@@ -143,6 +143,37 @@ def test_feedback_keeps_unreported_dimensions_unknown(app, window):
     assert len(feedback) == 1
     assert feedback[0]["data"]["dimensions"] == {"completion": "done"}
 
+def test_close_retry_is_armed_before_worker_destruction(app, window, monkeypatch):
+    import threading
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    owner_thread = threading.get_ident()
+    destroyed = []
+    def note_thread(*_):
+        destroyed.append(threading.get_ident())
+    for worker in (window.bridge.worker, window.bridge.mutation_worker):
+        worker.destroyed.connect(note_thread, Qt.ConnectionType.DirectConnection)
+    real_close = window.bridge.close
+    real_show = window.notice.show
+    calls = []
+    can_join = False
+    def slow_close(timeout_ms=0):
+        calls.append(window._close_timer.isActive())
+        return real_close(timeout_ms) if can_join else False
+    def show_notice():
+        assert not calls, 'Widget changes must finish before Qt worker destruction'
+        return real_show()
+    monkeypatch.setattr(window.bridge, 'close', slow_close)
+    monkeypatch.setattr(window.notice, 'show', show_notice)
+    window.close()
+    assert calls == [True] and window.isVisible()
+    can_join = True
+    wait(app, lambda: not window.isVisible() and not window.bridge.workers_running())
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert destroyed == [owner_thread, owner_thread]
+    assert not window._close_timer.isActive()
+
+
 def test_tree_pagination_and_search_keep_large_workspaces_accessible(app, window):
     from management.gui import SearchDialog
     client = Client(window.data_dir, autostart=False)

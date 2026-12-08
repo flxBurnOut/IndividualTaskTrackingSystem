@@ -196,6 +196,10 @@ class MainWindow(QMainWindow):
         self.section = "dashboard"
         self.change_cursor = 0
         self.poll_pending = self.closed = self.close_requested = False
+        self._stopping_workers = False
+        self._close_timer = QTimer(self)
+        self._close_timer.setInterval(100)
+        self._close_timer.timeout.connect(self._retry_close)
         self.review_pending = False
         self._business_timezone = None
         self._calendar_day, self._clock_minute = clock_snapshot()
@@ -413,9 +417,20 @@ class MainWindow(QMainWindow):
             self.onboarding.overlay.update()
 
     def activity_changed(self, busy):
+        if self._stopping_workers:
+            return
         self.activity_label.setText("处理中…" if busy else "")
-        if not busy and self.close_requested:
-            QTimer.singleShot(0, self.close)
+        if not busy and self.close_requested and not self._close_timer.isActive():
+            self._close_timer.start()
+
+    def _retry_close(self):
+        if self.bridge.callbacks:
+            return
+        if self._stopping_workers:
+            if not self.bridge.close(timeout_ms=0) or not self.codex_connection.close(timeout_ms=0):
+                return
+        self._close_timer.stop()
+        self.close()
 
     def show_error(self, error):
         self.notice.setText(error.get("message", str(error)))
@@ -823,6 +838,13 @@ class MainWindow(QMainWindow):
                        for dialog in self.findChildren(QDialog))
 
     def closeEvent(self, event):
+        if self._stopping_workers:
+            if self.bridge.close(timeout_ms=0) and self.codex_connection.close(timeout_ms=0):
+                self._close_timer.stop()
+                event.accept()
+            else:
+                event.ignore()
+            return
         if self.tasks_page.pending_writes() or (hasattr(self.today_page, 'pending_writes') and self.today_page.pending_writes()):
             self.notice.setText('正在保存任务，请等待结果后再关闭；保存失败时会保留输入。')
             self.notice.show()
@@ -859,20 +881,17 @@ class MainWindow(QMainWindow):
             self.notice.show()
             event.ignore()
             return
-        if not self.bridge.close(timeout_ms=0):
-            self.close_requested = True
-            self.notice.setText("正在等待后台连接退出，然后自动关闭。")
-            self.notice.show()
-            QTimer.singleShot(100, self.close)
+        # Complete widget changes and signal registration before either worker
+        # starts destroying its QObjects. Its destructor can need the Python GIL
+        # while holding Qt's connection mutex.
+        self.close_requested = self._stopping_workers = True
+        self.notice.setText("正在等待后台连接退出，然后自动关闭。")
+        self.notice.show()
+        self._close_timer.start()
+        if not self.bridge.close(timeout_ms=0) or not self.codex_connection.close(timeout_ms=0):
             event.ignore()
             return
-        if not self.codex_connection.close(timeout_ms=0):
-            self.close_requested = True
-            self.notice.setText("正在结束连接检查，然后自动关闭。")
-            self.notice.show()
-            QTimer.singleShot(100, self.close)
-            event.ignore()
-            return
+        self._close_timer.stop()
         event.accept()
 
 
