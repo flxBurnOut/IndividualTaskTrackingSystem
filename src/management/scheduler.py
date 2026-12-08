@@ -77,6 +77,18 @@ class Background:
                     settings['_codex_project_dir'] = str(self.core.root/'Codex事务助手')
                     settings['_codex_bridge_dir'] = str(self.core.root/'codex-desktop-bridge')
                     progress = conversation_progress.Publisher(self.core, job, cancel, self.stop)
+                    if (settings['ai'].get('execution_mode') == 'desktop_shared'
+                            and not value.get('conversation_id') and not value.get('provider_thread_id')
+                            and not value.get('desktop_transport') and not value.get('context_continuation')
+                            and value.get('use_codex_session_permissions') is not True
+                            and self.core.desktop_gateway.status().get('queue_ready')):
+                        # A fresh standalone job has no desktop conversation to deliver
+                        # to. Keep its per-turn restrictions in the existing runner.
+                        settings['ai'] = {**settings['ai'], 'execution_mode': 'background'}
+                        with self.core.store.lock, self.core.store.connect() as c:
+                            c.execute("""UPDATE jobs SET input=json_set(input,'$.ai_config',json(?))
+                                WHERE id=? AND epoch=? AND generation=? AND status='running'""",
+                                (encode(settings['ai']), job['id'], job['epoch'], job['generation']))
                     if settings.get('ai', {}).get('execution_mode') == 'desktop_shared':
                         native_execution = True
                         from .native_desktop import generate as generate_desktop

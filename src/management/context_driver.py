@@ -94,6 +94,8 @@ def resume(core,c,p,rid):
     conversation=c.execute('SELECT * FROM conversations WHERE id=?',(value.get('conversation_id'),)).fetchone()
     if conversation and conversation['active_job_id']:raise BusinessError('conversation_busy','该事项还有另一项操作在进行。')
     if not requeue(core,c,job,restart=True):raise BusinessError('delivery_unknown','原任务身份尚未核实，请先恢复原会话关联。')
+    if p.get('use_codex_session_permissions') is True:
+        c.execute("UPDATE jobs SET input=json_set(input,'$.use_codex_session_permissions',json('true')) WHERE id=?", (job['id'],))
     c.execute('UPDATE jobs SET generation=generation+1 WHERE id=?',(job['id'],))
     c.execute("UPDATE material_catalog SET status='pending',error=NULL WHERE status='paused' AND key IN (SELECT material_key FROM context_sources WHERE operation_id=?)",(value['context_operation_id'],))
     c.execute("UPDATE context_operations SET checkpoint=json_remove(checkpoint,'$.connection_retries') WHERE id=?",(value['context_operation_id'],))

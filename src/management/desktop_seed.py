@@ -296,7 +296,7 @@ class PlainAppServer:
                         raise DesktopSeedError('seed_protocol_error', 'Codex 未返回有效的辅助请求回执。')
                     return result
             except DesktopSeedError as exc:
-                unknown = method == 'thread/start' and (
+                unknown = method in {'thread/start', 'thread/queue/add', 'thread/queue/delete'} and (
                     exc.outcome_unknown or wrote and exc.code != 'seed_request_rejected')
                 raise DesktopSeedError(exc.code, exc.message, method=method,
                     thread_id=self.created_thread_id, outcome_unknown=unknown,

@@ -386,11 +386,18 @@ def plan_request(core,c,day):
 def _special(core,c,op,identifier):
     day=op['scope']['date']
     if identifier=='@goal': return op['goal']
-    if identifier=='@skill':
-        from .skill_workflows import skill_context
+    if identifier in {'@skill', '@note_draft'}:
         value=json.loads(core._job(c,op['job_id'])['input']) if op['job_id'] else {}
+        if identifier=='@note_draft':
+            from .course_note_flow import draft
+            return draft(core,c,value)
+        from .skill_workflows import skill_context
         if not value.get('skill_id'):raise BusinessError('skill_missing','本轮未选择整理技能。')
-        return skill_context(value['skill_id'])
+        current=skill_context(value['skill_id'])
+        selected=value.get('context',{}).get('selected_skill') or {}
+        if value.get('note_workflow') is not None and selected.get('sha256')!=current['sha256']:
+            raise BusinessError('skill_changed','课程笔记规范版本已变化，请在原事项重新发起本轮。')
+        return current
     if identifier=='@plan_request': return plan_request(core,c,day)
     if identifier=='@daily_review':
         from .reviews import query_daily
@@ -496,6 +503,16 @@ def validate(core,c,op,candidate,*,require_coverage=True):
     actions=candidate.get('actions',[])
     if not isinstance(actions,list) or len(actions)>30: raise BusinessError('proposal_scope','候选格式无效。')
     value=json.loads(core._job(c,op['job_id'])['input']) if op['job_id'] else {}
+    if value.get('note_workflow') is not None:
+        required_items = ['@skill']
+        if value['note_workflow'].get('draft_job_id'):
+            required_items.append('@note_draft')
+        for identifier in required_items:
+            part=c.execute("SELECT complete,version FROM context_parts WHERE operation_id=? AND item_id=?",
+                           (op['id'],identifier)).fetchone()
+            if not part or not part['complete'] or part['version']!=digest(_special(core,c,op,identifier)):
+                raise BusinessError('context_coverage','请先完整读取本轮课程笔记规范或需要修订的草稿。',
+                                    {'reader':{'id':identifier}})
     if value.get('plan_requested') and not candidate.get('action_manifest'):
         from .plan_assistance import normalize
         candidate=normalize(core,c,core._job(c,op['job_id']),candidate)

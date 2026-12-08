@@ -13,6 +13,7 @@ import time
 import uuid
 
 from . import desktop_dispatch as journal
+from . import desktop_queue
 from .ai import AIError, INSTRUCTIONS, _image_inputs, _discussion_title, _settings
 from .ai_commands import CANDIDATE_COMMANDS
 from .storage import encode, now
@@ -52,7 +53,7 @@ def _journal(core, operation, **kwargs):
         return operation(c, **kwargs)
 
 
-def _mark_native(core, job):
+def _mark_native(core, job, delivery=None):
     with core.store.lock, core.store.connect() as c:
         c.execute('BEGIN IMMEDIATE')
         row = core._job(c, job['id'])
@@ -60,6 +61,8 @@ def _mark_native(core, job):
             raise AIError('AI_CANCELLED', '这轮已经结束或被取消。')
         value = json.loads(row['input'])
         value['desktop_transport'] = 'native_ipc_v1'
+        if delivery:
+            value['desktop_delivery'] = delivery
         c.execute('UPDATE jobs SET input=? WHERE id=?', (encode(value), job['id']))
         c.commit()
 
@@ -138,10 +141,10 @@ def _busy(state):
     return None
 
 
-def _provider(thread, workspace, turn=None):
+def _provider(thread, workspace, turn=None, transport='native_ipc_v1'):
     return {'kind': 'codex_app_server', 'thread_id': thread, 'turn_id': turn,
             'contract': CONTRACT, 'project_path': str(workspace), 'recovery': 'resumed',
-            'transport': 'native_ipc_v1'}
+            'transport': transport}
 
 
 def recover(core, c):
@@ -179,7 +182,7 @@ def _interrupt(gateway, thread, turn_id, *, mode='user-stop'):
 
 
 def generate(core, job, value, settings, cancel, stop, progress, *,
-             seed=None, reader_factory=None, clock=time.monotonic, wait=None):
+             seed=None, reader_factory=None, queue_factory=None, clock=time.monotonic, wait=None):
     """One user action, one durable dispatch; disconnection only changes observation."""
     from .desktop_seed import create_empty_thread, PlainAppServer
     from .codex_project import project_binding, ensure_project, require_ready_project
@@ -211,6 +214,10 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
         connection = gateway.connect()
     if not connection.get('ready'):
         raise AIError('AI_SHARED_NOT_READY', connection.get('message', 'Codex 连接尚未就绪。'))
+    delivery = connection.get('transport', 'native_ipc_v1')
+    if delivery == desktop_queue.TRANSPORT and value.get('use_codex_session_permissions') is not True:
+        raise AIError('AI_DESKTOP_PERMISSIONS', '这项请求要求单独的只读权限。请在助手的讨论窗口点击“发送到 Codex”以使用该会话的权限，或在 Codex 原对话中继续。')
+    _mark_native(core, job, delivery)
     # Read the current durable binding as a service may have stopped after seed ACK.
     with core.store.connect() as c:
         prior = c.execute('SELECT * FROM conversation_operations WHERE job_id=? AND epoch=?',
@@ -252,21 +259,38 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
     thread = _uuid(thread)
     progress({'phase': 'thread_ready', 'provider_thread_id': thread,
               'provider_contract': CONTRACT, 'recovery': 'resumed' if previous else 'new'})
+    if delivery == desktop_queue.TRANSPORT:
+        with (queue_factory or desktop_queue.QueueSession)(workspace, thread, timeout=8) as queue:
+            return _run_bound(core, job, value, thread, workspace, config, gateway, queue,
+                              reader_factory, cancel, stop, progress, clock, wait)
     gateway.owner(thread, open_if_missing=True)
     gateway.subscribe(thread)
+    return _run_bound(core, job, value, thread, workspace, config, gateway, None,
+                      reader_factory, cancel, stop, progress, clock, wait)
+
+
+def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
+               reader_factory, cancel, stop, progress, clock, wait):
     from .desktop_reconcile import reconcile_pending
-    reconcile_pending(core, job, thread, gateway, workspace, reader_factory)
+    reconcile_pending(core, job, thread, gateway, workspace, reader_factory, queue=queue)
     previous_operation = value.get('previous_operation') or {}
+    if previous_operation.get('job_id') and previous_operation['job_id'] != job['id']:
+        with core.store.connect() as c:
+            last = c.execute("""SELECT reason_code FROM desktop_dispatches WHERE epoch=? AND job_id=?
+                AND method IN (?,?) ORDER BY created_at DESC,rowid DESC LIMIT 1""",
+                (job['epoch'], previous_operation['job_id'], START, desktop_queue.ADD)).fetchone()
+        if last and last['reason_code'] == 'queue_withdrawn':
+            previous_operation = {}
     if previous_operation.get('job_id') not in {None, job['id']} and previous_operation.get('phase') in {
-            'sending', 'waiting_model', 'reasoning', 'receiving', 'validating', 'provider_retry', 'compacting'}:
+            'sending', 'desktop_queued', 'waiting_model', 'reasoning', 'receiving', 'validating', 'provider_retry', 'compacting'}:
         known_turn = previous_operation.get('provider_turn_id')
         if not known_turn:
             with core.store.connect() as c:
                 receipt = c.execute("""SELECT provider_turn_id FROM desktop_dispatches
-                    WHERE job_id=? AND epoch=? AND provider_thread_id=? AND method=?
+                    WHERE job_id=? AND epoch=? AND provider_thread_id=? AND method IN (?,?)
                     AND state='acknowledged' AND provider_turn_id IS NOT NULL
                     ORDER BY updated_at DESC LIMIT 1""", (previous_operation['job_id'],
-                    job['epoch'], thread, START)).fetchone()
+                    job['epoch'], thread, START, desktop_queue.ADD)).fetchone()
             known_turn = receipt['provider_turn_id'] if receipt else None
         if not known_turn:
             raise AIError('AI_DELIVERY_UNKNOWN', '前一轮的发送结果仍待核对，未向原任务再发一轮。')
@@ -279,20 +303,33 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
     # A checkpoint is handled by compact_stage before the next stage can dispatch.
     if phase == 'checkpointed':
         compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
-                      reader_factory, cancel, stop, clock, wait)
+                      reader_factory, cancel, stop, clock, wait, manual=queue is not None)
         stage, phase = _step(core, value)
     step = 'model-stage-' + str(stage)
     payload = _payload(thread, value, workspace, config.get('model'), job, stage)
+    request = payload['turnStart']['request']
+    client_id = request['clientUserMessageId']
+    method = desktop_queue.ADD if queue else START
+    if queue:
+        payload = {key: request[key] for key in ('threadId', 'clientUserMessageId', 'input')}
     existing = _record(core, job, step)
+    if existing and existing['method'] != method:
+        raise AIError('AI_DELIVERY_UNKNOWN', '此轮已有另一种连接的发送记录，请在 Codex 原会话核实。软件已保留原记录。')
+    if existing and existing.get('reason_code') == 'queue_withdrawn':
+        raise AIError('AI_CANCELLED', '这条排队消息已撤回。')
     if existing and existing['state'] != 'prepared':
         # Settings or continuation bookkeeping may change while disconnected;
         # they are never permission to modify or resend an existing intent.
         intent = existing
     else:
         intent = _journal(core, journal.prepare, epoch=job['epoch'], job_id=job['id'], step=step,
-                          method=START, payload=payload)
+                          method=method, payload=payload)
     turn_id = intent.get('provider_turn_id')
-    if intent['state'] == 'prepared':
+    if queue:
+        # Opening the exact conversation lets the desktop take ownership. Merely
+        # checking the connection never opens it or writes a queue entry.
+        queue.open_thread()
+    elif intent['state'] == 'prepared':
         idle_deadline = clock() + 15
         while True:
             if stop.is_set():
@@ -318,23 +355,34 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
                      claim_id=claimed['claim_id'], evidence='transport_not_started')
             raise
         try:
-            reply = gateway.request_owner(thread, START, payload, version=2)
-            if reply.get('resultType') != 'success':
-                raise AIError('AI_DELIVERY_UNKNOWN', 'Codex 未确认这轮发送结果，正在核对原任务。')
-            turn_id = _uuid(reply['result']['result']['turn']['id'])
+            if queue:
+                queue.enqueue(client_id, payload['input'])
+            else:
+                reply = gateway.request_owner(thread, START, payload, version=2)
+                if reply.get('resultType') != 'success':
+                    raise AIError('AI_DELIVERY_UNKNOWN', 'Codex 未确认这轮发送结果，正在核对原任务。')
+                turn_id = _uuid(reply['result']['result']['turn']['id'])
             intent = _journal(core, journal.acknowledge, epoch=job['epoch'], operation_id=intent['operation_id'],
                               claim_id=claimed['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
         except Exception as error:
             from .codex_ipc import IpcError
-            if isinstance(error, IpcError) and not error.outcome_unknown:
+            from .desktop_seed import DesktopSeedError
+            if isinstance(error, (IpcError, DesktopSeedError)) and not error.outcome_unknown:
                 _journal(core, journal.confirm_not_sent, epoch=job['epoch'], operation_id=intent['operation_id'],
-                         claim_id=claimed['claim_id'], evidence='request_not_written')
-                raise AIError('AI_DISCONNECTED', '连接在发送前断开；这条消息尚未送达，正在恢复连接。') from error
+                         claim_id=claimed['claim_id'], evidence='provider_confirmed_not_received'
+                         if getattr(error, 'code', '') == 'seed_request_rejected' else 'request_not_written')
+                raise AIError('AI_DISCONNECTED', 'Codex 未接收这条消息，原讨论已保留。') from error
             intent = _journal(core, journal.mark_uncertain, epoch=job['epoch'], operation_id=intent['operation_id'],
                               claim_id=claimed['claim_id'], reason='unknown', provider_thread_id=thread)
             # Continue with read-only reconciliation; the request is never repeated.
     deadline = clock() + min(900, max(10, float(config.get('timeout_seconds', 180))))
     last_read = -float('inf')
+    last_lookup = -float('inf')
+    transport = desktop_queue.TRANSPORT if queue else 'native_ipc_v1'
+    if stop.is_set():
+        raise ServiceDetached()
+    if queue and not turn_id and intent['state'] == 'acknowledged':
+        progress({'phase': 'desktop_queued'})
     forced_checkpoint = False
     reader = None
     try:
@@ -342,30 +390,58 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
             if stop.is_set():
                 raise ServiceDetached()
             if cancel.is_set():
+                if queue:
+                    raise AIError('AI_CANCELLED', '已停止本地等待，请在 Codex 原对话查看回合状态。')
                 if not turn_id:
                     raise AIError('AI_CANCEL_DELIVERY_UNKNOWN', '已停止本地等待；Codex 是否收到这轮仍待核对，未声称远端已取消。')
                 _interrupt(gateway, thread, turn_id)
                 raise AIError('AI_CANCELLED', '本轮已取消。')
             candidate = progress.candidate_result()
             if clock() >= deadline:
+                if queue and not turn_id:
+                    from .desktop_seed import DesktopSeedError
+                    try:
+                        removed = queue.withdraw(client_id)
+                    except (DesktopSeedError, OSError):
+                        removed = False
+                    if removed:
+                        _journal(core, journal.withdrawn, epoch=job['epoch'], operation_id=intent['operation_id'],
+                                 claim_id=intent['claim_id'])
+                        raise AIError('AI_DESKTOP_QUEUE_TIMEOUT', 'Codex 尚未开始这轮。等待超时，已从队列撤回；打开原对话后可再次发送。')
                 raise AIError('AI_TIMEOUT' if turn_id else 'AI_DELIVERY_UNKNOWN',
-                              '等待这轮回传已超时；原任务和发送记录已保留，未重复发送。')
+                              '等待这轮回传已超时。请打开 Codex 原对话查看，原任务和发送记录已保留，未重复发送。')
             state = None
             try:
-                state = gateway.snapshot(thread, timeout=1)
+                if not queue:
+                    state = gateway.snapshot(thread, timeout=1)
             except Exception:
                 pass
             if not turn_id:
-                match = _correlated_turn(state, payload['turnStart']['request']['clientUserMessageId'])
+                match = None
+                if queue and clock() - last_lookup >= 1:
+                    last_lookup = clock()
+                    from .desktop_seed import DesktopSeedError
+                    try:
+                        if reader is None:
+                            reader = reader_factory(workspace, timeout=8)
+                            reader.__enter__()
+                        match = queue.find_turn(client_id, reader)
+                    except (DesktopSeedError, OSError):
+                        if reader is not None:
+                            reader.close()
+                            reader = None
+                elif not queue:
+                    match = _correlated_turn(state, client_id)
                 if match:
-                    turn_id = _uuid(match['turnId'])
+                    turn_id = _uuid(match['id'] if queue else match['turnId'])
                     intent = _journal(core, journal.acknowledge, epoch=job['epoch'], operation_id=intent['operation_id'],
                                       claim_id=intent['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
             if turn_id:
                 progress({'phase': 'waiting_model', 'provider_turn_id': turn_id})
                 context = progress.context_status()
                 if context and not forced_checkpoint and (context.get('phase') == 'budget_stop' or context.get('tool_calls', 0) >= 128):
-                    _interrupt(gateway, thread, turn_id, mode='system')
+                    if not queue:
+                        _interrupt(gateway, thread, turn_id, mode='system')
                     forced_checkpoint = True
                 observed = next((t for t in state_turns(state) if t['turnId'] == turn_id), None)
                 # Only an exact turn's terminal status proves completion. A bare idle
@@ -386,12 +462,12 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
                         settled = stored if terminal_receipt(stored) else observed
                         candidate = progress.candidate_result()
                         if candidate:
-                            return {**candidate, 'provider': _provider(thread, workspace, turn_id)}
+                            return {**candidate, 'provider': _provider(thread, workspace, turn_id, transport)}
                         if context and (context.get('phase') in {'checkpointed', 'budget_stop'} or forced_checkpoint):
                             progress({'phase': 'checkpointed'})
                             return {'context_continuation': True, 'actions': [],
                                     'summary': '本批进度已保存，继续原任务。',
-                                    'provider': _provider(thread, workspace, turn_id)}
+                                    'provider': _provider(thread, workspace, turn_id, transport)}
                         raise AIError('AI_EMPTY_OUTPUT' if _status(settled) == 'completed' else 'AI_GENERATION_FAILED',
                                       'Codex 这轮已结束，但未通过业务接口返回可核对的候选。原讨论已保留。')
             wait(.25)
@@ -401,8 +477,8 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
 
 
 def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
-                  reader_factory, cancel, stop, clock, wait):
+                  reader_factory, cancel, stop, clock, wait, *, manual=False):
     """A checkpoint never becomes a new stage on a compaction ACK alone."""
     from .desktop_compaction import compact_stage as compact
     return compact(core, job, value, thread, stage, gateway, workspace, progress,
-                   reader_factory, cancel, stop, clock, wait)
+                   reader_factory, cancel, stop, clock, wait, manual=manual)

@@ -86,7 +86,7 @@ class LibraryDestination(QWidget):
         elif selected<0:
             self.combo.setCurrentIndex(-1);self.combo.setEditText(text)
         current=('当前归档位置：'+self.current['path']+'\n') if self.current else ''
-        self.status.setText(current+'归属文件夹：'+result.get('path','')+'\n请选择具体文件夹；选择根目录会直接放在此处。')
+        self.status.setText(current+(result['academic_label']+'\n' if result.get('academic_label') else '')+'归属文件夹：'+result.get('path','')+'\n请选择具体文件夹；选择根目录会直接放在此处。')
         following=result.get('next_offset');self.more.setVisible(following is not None);self.more.setEnabled(True)
         self.more.setText('加载更多文件夹')
         if following is not None:self.offset=following

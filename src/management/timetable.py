@@ -162,7 +162,8 @@ def _container(core,c,id):
     entity=core.store.get(c,id)
     if entity['type']!='timetable':
         raise BusinessError('timetable_type','请选择课表容器。')
-    return entity
+    from .academic_terms import describe
+    return {**entity,**describe(c,id)}
 
 
 def _rows(core,c,table_id):
@@ -179,9 +180,12 @@ def timetables(core,c,p):
     if p.get('id'):
         table=_container(core,c,p['id'])
         return {'items':[table],'entity':table,'rows':_rows(core,c,table['id']),'total':1,'next_offset':None}
-    total=c.execute("SELECT count(*) FROM entities WHERE type='timetable' AND archived=0").fetchone()[0]
+    from .academic_terms import scope_filter
+    clause,args=scope_filter(c,p.get('term_scope'))
+    where=" FROM entities WHERE type='timetable' AND archived=0 AND "+clause
+    total=c.execute("SELECT count(*)"+where,args).fetchone()[0]
     items=[]
-    for row in c.execute("SELECT * FROM entities WHERE type='timetable' AND archived=0 ORDER BY created_at,id LIMIT ? OFFSET ?",(limit,offset)):
+    for row in c.execute("SELECT *"+where+" ORDER BY created_at,id LIMIT ? OFFSET ?",(*args,limit,offset)):
         table=core.store.entity(row)
         table['row_count']=c.execute("SELECT count(*) FROM entities WHERE type='event' AND json_extract(data,'$.timetable_id')=?",(table['id'],)).fetchone()[0]
         table['configured']=bool(table['data'].get('semester_start') and table['data'].get('semester_end') and table['data'].get('timezone'))
@@ -261,7 +265,12 @@ def _row(core,c,row,metadata,table_id,old=None,table_source=None):
     owner_id=row.get('owner_id',original.get('owner_id')) or None
     if owner_id:
         owner=core.store.get(c,owner_id)
-        if owner['type']!='course' or owner['archived']:
+        from .academic_terms import member
+        table_term, course_term = member(c,table_id), member(c,owner_id)
+        if table_term and course_term and table_term!=course_term:
+            raise BusinessError('timetable_owner','该课程属于其他学期，请选择课表所属学期的课程。')
+        closed = c.execute('SELECT 1 FROM academic_closures WHERE course_id=?',(owner_id,)).fetchone()
+        if owner['type']!='course' or owner['archived'] or (closed and owner_id != original.get('owner_id')):
             raise BusinessError('timetable_owner','课表归属只能选择仍在使用的已有课程；不会擅自新建课程。')
     event_kind=row.get('event_kind',original.get('event_kind','lecture'))
     if event_kind not in {'exam','lecture','tutorial','lab','meeting','interview','appointment','travel','other'}:
@@ -370,7 +379,7 @@ def apply_timetable(core,c,p,rid):
     if old:
         table=old
     else:
-        table=core._create(c,{'type':'timetable','title':title,'data':table_data},rid)
+        table=core._create(c,{'type':'timetable','title':title,'data':table_data,**({'term_id':p['term_id']} if 'term_id' in p else {})},rid)
         created_table=True
     prepared=[]
     for row in rows:
@@ -451,7 +460,11 @@ def timetable_week(core,c,p):
     if start.weekday()!=0 or start.year<2 or start.year>9997:
         raise BusinessError('timetable_week','周视图需要明确的周一日期。')
     selected=_container(core,c,p['timetable_id']) if p.get('timetable_id') else None
-    tables=[selected] if selected else [core.store.entity(r) for r in c.execute("SELECT * FROM entities WHERE type='timetable' AND archived=0 ORDER BY id LIMIT 101")]
+    from .academic_terms import scope_filter
+    default_scope = 'all' if (start+dt.timedelta(days=6)).isoformat()<core.today(c) else 'current'
+    clause,args = scope_filter(c,p.get('term_scope',default_scope))
+    tables = [selected] if selected else [core.store.entity(row) for row in c.execute(
+        "SELECT * FROM entities WHERE type='timetable' AND archived=0 AND "+clause+" ORDER BY id LIMIT 101",args)]
     if len(tables)>100:
         raise BusinessError('timetable_limit','课表过多，请指定一张课表查看。')
     table_names={t['id']:t['title'] for t in tables}
@@ -462,7 +475,11 @@ def timetable_week(core,c,p):
     for index in range(7):
         day=(start+dt.timedelta(days=index)).isoformat()
         hard,missing=core._events(c,day)
-        matched=[e for e in hard if e['data'].get('timetable_id')==selected['id']] if selected else hard
+        if selected:
+            matched = [e for e in hard if e['data'].get('timetable_id')==selected['id']]
+        else:
+            hard = [e for e in hard if not e['data'].get('timetable_id') or e['data']['timetable_id'] in table_names]
+            matched = hard
         projected=[]
         for event in matched:
             item=_event_projection(core,c,event,day,owner_cache)

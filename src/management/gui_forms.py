@@ -214,11 +214,12 @@ class DeleteTaskDialog(FormDialog):
 
 class EntityPicker(FormDialog):
     """Paged search; choosing a parent does not load the entire object forest."""
-    def __init__(self, bridge, parent=None, allowed_types=None, exclude=None):
+    def __init__(self, bridge, parent=None, allowed_types=None, exclude=None, term_scope=None):
         super().__init__("选择事项", parent, 590)
         self.bridge = bridge
         self.epoch = bridge.epoch
         self.allowed_types = allowed_types
+        self.term_scope = term_scope
         self.exclude = set(exclude or [])
         self.selected = None
         self.generation = 0
@@ -265,6 +266,8 @@ class EntityPicker(FormDialog):
         self.generation += 1
         generation = self.generation
         params = {"search": self.search.text().strip(), "limit": 50, "offset": self.offset, 'include_path': True}
+        if self.term_scope:
+            params['term_scope']=self.term_scope
         if self.allowed_types:
             params["types"] = self.allowed_types
         def loaded(result):
@@ -506,6 +509,11 @@ class EntityForm(FormDialog):
                 self.status_box.addItem(label_status(status), status)
                 i = self.status_box.count() - 1
             self.status_box.setCurrentIndex(i)
+        self.period_box = QComboBox()
+        self.period_box.addItem("按学期名称或当前学期归属", "")
+        self.period_supported = 'create_academic_term' in capabilities.get('commands', [])
+        self.period_loaded = False
+        self.form.addRow("所属学期",self.period_box)
         self.form.addRow("状态", self.status_box)
         self.form.setRowVisible(self.status_box, False)
         self.parent_label = QLabel()
@@ -595,6 +603,20 @@ class EntityForm(FormDialog):
             self.field_layout.removeRow(0)
         self.fields.clear()
         definition = self.types.get(self.type_box.currentData(), {})
+        academic = self.type_box.currentData() in ('course','timetable')
+        self.form.setRowVisible(self.period_box, academic and self.period_supported)
+        if academic and self.period_supported and not self.period_loaded:
+            self.period_loaded=True
+            def periods(result):
+                from shiboken6 import isValid
+                if not isValid(self):return
+                for row in result.get('items',[]):self.period_box.addItem(row['title'],row['id'])
+                self.period_box.addItem('暂不分配学期','unassigned')
+                if self.entity:self.period_box.setItemText(0,'保留现有归属')
+                elif result.get('current_id'):
+                    current=next((r['title'] for r in result['items'] if r['id']==result['current_id']),'')
+                    self.period_box.setItemText(0,'默认 · '+current)
+            self.bridge.query('academic_terms',periods,self.error)
         is_event = self.type_box.currentData() == "event"
         self.form.setRowVisible(self.owner_row, is_event)
         self._configure_profile()
@@ -843,6 +865,9 @@ class EntityForm(FormDialog):
         else:
             payload = {"type": self.type_box.currentData(), "title": title, "status": self.status_box.currentData(), "parent_id": self.parent_id, "data": data}
             command = "create"
+        if self.type_box.currentData() in ('course','timetable') and self.period_box.currentData():
+            selected=self.period_box.currentData()
+            payload['term_id']=None if selected=='unassigned' else selected
         if self.workflow:
             payload = {"module_id": self.workflow["module_id"], "workflow_id": self.workflow["id"], "input": payload}
             command = "run_workflow"
@@ -939,7 +964,7 @@ class EntityForm(FormDialog):
             else: value = widget.text()
             values[name] = (field.enabled.isChecked(), value)
         return (self.type_box.currentData(), self.title_edit.text(), self.status_box.currentData(),
-                self.parent_id, self.event_owner_id, values)
+                self.parent_id, self.event_owner_id, self.period_box.currentData(), values)
 
     def _allow_close(self):
         if self.saving or self._uncertain:

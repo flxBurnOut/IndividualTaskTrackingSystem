@@ -17,6 +17,8 @@ def query_tasks(core, c, p):
     from .task_views import rows_sql, ENTITY_COLUMNS
     from .presentation import Presenter, owner_sort_sql
     clauses = ["e.status NOT IN ('cancelled','draft')", "((nullif(json_extract(e.data,'$.scheduled_date'),'') IS NOT NULL AND json_extract(e.data,'$.scheduled_date')<=?) OR (nullif(json_extract(e.data,'$.due_date'),'') IS NOT NULL AND json_extract(e.data,'$.due_date')<=?))"]
+    from .academic_terms import visible
+    clauses.append(visible(c,"e.id"))
     args=[day,day]
     if planned and not p.get('include_planned',False):
         clauses.append('e.id NOT IN ('+','.join('?' for _ in planned)+')');args.extend(sorted(planned))

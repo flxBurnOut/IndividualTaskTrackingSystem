@@ -13,7 +13,7 @@ from .storage import Store, now
 
 
 PHASES = frozenset({'connecting', 'resuming', 'creating_thread', 'thread_ready',
-                   'sending', 'waiting_model', 'reasoning', 'receiving',
+                   'sending', 'desktop_queued', 'desktop_compaction', 'waiting_model', 'reasoning', 'receiving',
                    'validating', 'provider_retry', 'reconciled', 'compacting', 'reading', 'checkpointed'})
 MAX_PREVIEW = 32_000
 PREVIEW_INTERVAL = .25

@@ -68,12 +68,12 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def mcp_config(data_dir) -> str:
+def mcp_config(data_dir, installed_executable=None) -> str:
     """Return portable stdio MCP configuration for this installed runtime."""
     from .data_space import require_channel_dir
     data_dir = require_channel_dir(data_dir, inspect_runtime=False)
-    executable = Path(sys.executable).resolve()
-    frozen = bool(getattr(sys, "frozen", False))
+    executable = Path(installed_executable or sys.executable).resolve()
+    frozen = installed_executable is not None or bool(getattr(sys, "frozen", False))
     if frozen:
         executable = executable.with_name("PersonalManagementService.exe")
         if not executable.is_file():
@@ -141,7 +141,8 @@ def _managed_document(text: str) -> bool:
 def _agents_text(previous: str, template: str) -> str:
     legacy = template.replace(_NEW_CONNECTION, _OLD_CONNECTION)
     known_previous = {'5d29dfb95d44e3c48f962e99e0c0503328533a36223bea32cbd58f3a8338548d',
-                      '4de008f87872d963e6c4d22cfd4fbcfb81537bafe33a90e37643013081a4711e'}
+                      '4de008f87872d963e6c4d22cfd4fbcfb81537bafe33a90e37643013081a4711e',
+                      'bf9583ecb6e6a50e7a1bf1904f862928c0c7b5e00baef0327af71d166c81245b'}
     if previous and not _managed_document(previous) and _normalized(previous) not in {template, legacy} and _digest(previous) not in known_previous:
         raise WorkspaceError("Codex事务助手的 AGENTS.md 含有用户修改，已保留。请先合并个人说明，再重新保存 Codex 设置。")
     return _document(template)
@@ -182,9 +183,17 @@ def _configuration(previous: str, connection: str) -> str:
         if len(starts) != 1 or len(ends) != 1 or starts[0].end() > ends[0].start():
             raise WorkspaceError("Codex事务助手的受管理连接标记不完整，已保留原配置。")
         start, end = starts[0], ends[0]
-        if _digest(previous[start.end():end.start()]) != start.group(1):
-            raise WorkspaceError("Codex事务助手的受管理 MCP 连接已被修改，已保留。请先处理冲突，再重新保存 Codex 设置。")
-        text = previous[:start.start()] + block + previous[end.end():]
+        body = previous[start.end():end.start()]
+        prefix = ""
+        if _digest(body) != start.group(1):
+            # Codex's TOML writer can insert project-level settings between a
+            # leading comment and the table it documents. Only move that prefix
+            # when the original owned table still has its exact recorded hash.
+            header = re.search(r"(?m)^\[mcp_servers\.personal_management\]\r?$", body)
+            if header is None or _digest(body[header.start():]) != start.group(1):
+                raise WorkspaceError("Codex事务助手的受管理 MCP 连接已被修改，已保留。请先处理冲突，再重新保存 Codex 设置。")
+            prefix = body[:header.start()]
+        text = previous[:start.start()] + prefix + block + previous[end.end():]
     elif previous.startswith(_LEGACY_CONFIG_MARKER):
         server = parsed.get("mcp_servers", {}).get("personal_management")
         if not _legacy_connection(server):
@@ -268,7 +277,7 @@ def _atomic_write(path: Path, content: bytes, expected: bytes | None) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
-def prepare_workspace(data_dir) -> dict:
+def prepare_workspace(data_dir, *, installed_executable=None) -> dict:
     """Create/update managed guidance and MCP files, preserving user settings.
 
     All conflicts are checked before any file is changed. Each changed file is
@@ -306,7 +315,7 @@ def prepare_workspace(data_dir) -> dict:
         "agents_path": _agents_text(previous["agents_path"], template),
         "instructions_path": _document(body),
         "config_path": _instructions_configuration(
-            _configuration(previous["config_path"], mcp_config(data)), paths["instructions_path"]),
+            _configuration(previous["config_path"], mcp_config(data) if installed_executable is None else mcp_config(data,installed_executable)), paths["instructions_path"]),
     }
     readme = previous["readme_path"]
     readme_preserved = bool(readme and not _managed_document(readme) and _normalized(readme) not in {_README, _LEGACY_README})

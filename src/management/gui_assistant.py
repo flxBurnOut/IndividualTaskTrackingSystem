@@ -68,6 +68,7 @@ class ChatCard(QFrame):
 PROGRESS_LABELS={
     'queued':'已发送，等待处理','connecting':'正在连接 Codex','resuming':'正在恢复这次讨论',
     'creating_thread':'正在创建 Codex 任务','thread_ready':'Codex 任务已连接','sending':'正在将消息交给 Codex',
+    'desktop_queued':'消息已排队，等待 Codex 原对话接收','desktop_compaction':'请在 Codex 原对话运行 /compact，软件会核对完成状态',
     'waiting_model':'Codex 已收到，正在等待回复','reasoning':'Codex 正在思考','receiving':'正在接收回复',
     'validating':'正在核对回复与待保存内容','provider_retry':'连接暂时中断，正在恢复',
     'compacting':'正在保存进度并整理上下文','checkpointed':'本批已保存，等待接续','reading':'正在分批读取资料',
@@ -76,7 +77,7 @@ PROGRESS_LABELS={
 
 
 class AssistanceDialog(QDialog):
-    def __init__(self,bridge,parent=None,prompt='',on_saved=None,context_entities=None,intent=None,business_date=None,scope=None,on_open_settings=None,source_ids=None,auto_send=False,on_open_codex_thread=None):
+    def __init__(self,bridge,parent=None,prompt='',on_saved=None,context_entities=None,intent=None,business_date=None,scope=None,on_open_settings=None,source_ids=None,auto_send=False,on_open_codex_thread=None,note_id=None):
         super().__init__(parent)
         self.bridge,self.on_saved,self.on_open_settings=bridge,on_saved,on_open_settings;self.epoch=bridge.epoch;self.on_open_codex_thread=on_open_codex_thread
         self.codex_connection=getattr(parent,'codex_connection',None)
@@ -93,6 +94,7 @@ class AssistanceDialog(QDialog):
                 match=re.search(r'\b\d{4}-\d{2}-\d{2}\b',prompt);scope={'kind':'daily_review' if intent=='review_handoff' else 'daily_plan','date':business_date or (match.group(0) if match else dt.date.today().isoformat())}
             else:scope={'kind':'general'}
         self.intent=intent
+        self.note_id=note_id
         self.initial_planning_prompt=prompt.strip() if intent=='daily_plan' else None
         self.scope=dict(scope);self.owner_id=scope.get('entity_id');self.conversation=None;self.messages={};self.next_before=None;self.active_job_id=None;self.job_id=None;self.full_job={};self.pending=False;self.mutating=False;self.applying=False;self.generation=0;self.settings_ready=False;self.conversation_ready=False;self.ai_enabled=False;self.auto_send=auto_send;self.auto_sent=False;self.closed=False;self.loading_older=False;self.showing_older=False;self.last_render=None;self.proposal_loading=None;self.dialogs=[]
         self.execution_mode='background';self.auto_focus_job=None;self.focused_thread_ids=set();self.navigation_error='';self.cards={};self.card_order=[];self.outgoing=None;self.active_progress={};self.latest_progress={};self.progress_seen_at=time.monotonic();self.poll_again=False;self.poll_before=None;self.receipt_pending=False;self.operation_serial=0;self.epoch_invalid=False
@@ -115,6 +117,7 @@ class AssistanceDialog(QDialog):
         composer=QFrame();composer.setObjectName('ChatComposer');composer_layout=QVBoxLayout(composer);composer_layout.setContentsMargins(12,10,12,10)
         self.chips=QWidget();self.chip_layout=QHBoxLayout(self.chips);self.chip_layout.setContentsMargins(0,0,0,0);self.chip_scroll=QScrollArea();self.chip_scroll.setWidgetResizable(True);self.chip_scroll.setFrameShape(QFrame.Shape.NoFrame);self.chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.chip_scroll.setWidget(self.chips);composer_layout.addWidget(self.chip_scroll)
         self.prompt=Composer(self.start_job);self.prompt.setFrameShape(QFrame.Shape.NoFrame);self.prompt.setStyleSheet('QTextEdit {border:0;background:transparent;}');self.prompt.setFixedHeight(80);self.prompt.setPlaceholderText('说说你想安排什么，或补充新的实际情况…');self.prompt.setPlainText(prompt);composer_layout.addWidget(self.prompt)
+        if self.note_id:self.prompt.setPlaceholderText('说明要修订这份笔记的哪一部分…')
         self.prompt.textChanged.connect(self.cancel_pending_connection_send)
         row=QHBoxLayout();self.attach=button('＋ 附件',self.choose_sources);row.addWidget(self.attach);row.addWidget(label('Enter 发送 · Shift + Enter 换行','Quiet'),1);self.send=button('发送',self.send_or_stop);self.send.setObjectName('Primary');self.send.setMinimumWidth(86);row.addWidget(self.send);composer_layout.addLayout(row);layout.addWidget(composer)
         self.all_changes=button('查看完整变更清单',self.show_all_changes);self.all_changes.hide();layout.addWidget(self.all_changes,alignment=Qt.AlignmentFlag.AlignLeft)
@@ -132,7 +135,10 @@ class AssistanceDialog(QDialog):
         if self.closed:return
         visible=self.execution_mode=='desktop_shared' and value.get('required',False)
         self.desktop_connection_note.setVisible(visible)
-        self.desktop_connection_note.setText('Codex 连接：'+value.get('message',''))
+        note=value.get('message','')
+        if value.get('queue_ready'):
+            note+=' 发送将使用该 Codex 会话的权限和模型。回合开始后可在 Codex 中停止。'
+        self.desktop_connection_note.setText('Codex 连接：'+note)
         self.desktop_connection_retry.setVisible(visible)
         self.desktop_connection_retry.setText('检查连接' if value.get('ready') else '连接 Codex')
         self.desktop_connection_retry.setEnabled(not value.get('connect_pending'))
@@ -140,7 +146,7 @@ class AssistanceDialog(QDialog):
         if pending and value.get('ready'):
             matches=self._connection_draft_matches(pending)
             self._pending_connection_send=None;self.connection_send_timer.stop()
-            if matches and self.current_epoch() and not self.active_job_id and not self.mutating and not self.applying:
+            if matches and not value.get('queue_ready') and self.current_epoch() and not self.active_job_id and not self.mutating and not self.applying:
                 self.start_job(connect_if_needed=False)
                 return
         elif pending and value.get('state') in {'disabled','desktop_closed','disconnected','unsupported','error'}:
@@ -152,6 +158,10 @@ class AssistanceDialog(QDialog):
 
     def desktop_connection_blocked(self):
         return self.execution_mode=='desktop_shared' and self.codex_connection is not None and self.codex_connection.required and not self.codex_connection.ready
+
+    def uses_desktop_queue(self):
+        return (self.execution_mode=='desktop_shared' and self.codex_connection is not None
+                and self.codex_connection.snapshot().get('queue_ready') is True)
 
     def _connection_draft_matches(self,pending):
         return (not self.closed and pending['text']==self.prompt.toPlainText()
@@ -173,16 +183,35 @@ class AssistanceDialog(QDialog):
         self.codex_connection.request_connect()
 
 
+    def note_proposal(self):
+        return (self.full_job.get('input') or {}).get('note_workflow') is not None
+
     def show_all_changes(self):
         result=(self.full_job or {}).get('result') or {};reader=result.get('action_reader') or {}
         if not reader.get('operation_id'):return
-        dialog=QDialog(self);dialog.setWindowTitle('待确认变更');dialog.resize(700,600)
-        layout=QVBoxLayout(dialog);layout.addWidget(label(f"共 {result.get('actions_total',len(result.get('actions',[])))} 项 · 确认后统一保存",'DialogHeading'))
-        view=QTextBrowser();layout.addWidget(view,1);more=button('下一页',lambda:load());layout.addWidget(more)
-        state={'after':0,'offset':0,'fragment':''}
+        is_note=self.note_proposal()
+        dialog=QDialog(self);dialog.setWindowTitle('待确认笔记' if is_note else '待确认变更');dialog.resize(740,650)
+        layout=QVBoxLayout(dialog)
+        total=result.get('actions_total',len(result.get('actions',[])))
+        heading=label(f"共 {total} 项 · 确认后统一保存",'DialogHeading')
+        layout.addWidget(heading)
+        if is_note:
+            from .gui_workspace import NoteReader
+            view=NoteReader(dialog)
+        else:
+            view=QTextBrowser(dialog)
+        layout.addWidget(view,1)
+        source=label('','Quiet');source.hide();layout.addWidget(source)
+        more=button('下一页',lambda:load());layout.addWidget(more)
+        state={'after':0,'offset':0,'fragment':''};opening_job=self.job_id
+
+        def finished(*_):
+            if dialog in self.dialogs:self.dialogs.remove(dialog)
+        dialog.finished.connect(finished)
         def load():
             more.setEnabled(False)
             def received(page):
+                if self.closed or dialog not in self.dialogs or opening_job!=self.job_id or not self.current_epoch(page):return
                 if 'json_fragment' in page:
                     import json
                     state['fragment']+=page['json_fragment']
@@ -199,7 +228,21 @@ class AssistanceDialog(QDialog):
                         if isinstance(value,list):return [visible(v) for v in value]
                         return value
                     lines.append(readable(visible(payload)))
-                view.setPlainText('\n\n'.join(lines))
+                if is_note and len(items)==1:
+                    from .course_note_flow import action_data
+                    data=action_data(items[0])
+                    if isinstance(data.get('content'),str):
+                        view.set_note_text(data['content'],data.get('content_format'))
+                        source_text=data.get('source_text') or ''
+                        source.setText('来源：'+source_text if source_text else '')
+                        source.setVisible(bool(source_text))
+                        title=items[0]['payload'].get('title') or (items[0]['payload'].get('patch') or {}).get('title')
+                        target=(self.full_job.get('input',{}).get('note_workflow') or {}).get('target') or {}
+                        heading.setText(title or target.get('title') or '课程笔记 · 待确认保存')
+                    else:
+                        view.setPlainText('\n\n'.join(lines));source.hide()
+                else:
+                    view.setPlainText('\n\n'.join(lines));source.hide()
                 state['after']=page.get('next_after') or 0;more.setEnabled(True);more.setVisible(page.get('next_after') is not None)
             self.bridge.query('candidate_actions',received,lambda e:(more.setEnabled(True),self.error(e)),operation_id=reader['operation_id'],after=state['after'],offset=state['offset'])
         self.dialogs.append(dialog);dialog.open();load()
@@ -215,7 +258,9 @@ class AssistanceDialog(QDialog):
             self.resume_button.setEnabled(True);self.poll()
         def failed(error):
             self.resume_button.setEnabled(True);self.error(error)
-        self.bridge.command('resume_context_operation',{'id':identifier},saved,failed,epoch=self.epoch)
+        payload={'id':identifier}
+        if self.uses_desktop_queue():payload['use_codex_session_permissions']=True
+        self.bridge.command('resume_context_operation',payload,saved,failed,epoch=self.epoch)
 
     def repair_conversation(self):
         if self.closed or not self.conversation or self.active_job_id or self.mutating:return
@@ -286,7 +331,7 @@ class AssistanceDialog(QDialog):
     def maybe_auto_send(self):
         if self.auto_send and not self.auto_sent and self.settings_ready and self.conversation_ready and self.ai_enabled and not self.active_job_id:
             self.auto_sent=True
-            if (not self.desktop_connection_blocked() and self.prompt.toPlainText()==self._auto_send_text
+            if (not self.desktop_connection_blocked() and not self.uses_desktop_queue() and self.prompt.toPlainText()==self._auto_send_text
                     and self.attachment_version==0):self.start_job(connect_if_needed=False)
 
     def fit_attachment_height(self):
@@ -386,10 +431,18 @@ class AssistanceDialog(QDialog):
         ready=self.settings_ready and self.conversation_ready
         candidate=(self.full_job or {}).get('result') or {}
         total=candidate.get('actions_total',len(candidate.get('actions',[])))
-        self.all_changes.setVisible(bool(candidate.get('action_reader') and (total>len(candidate.get('actions',[])) or any(a.get('large_candidate') for a in candidate.get('actions',[])))))
-        self.all_changes.setText(f'查看完整的 {total} 项变更')
+        note=self.note_proposal()
+        self.all_changes.setVisible(bool(candidate.get('action_reader') and (note or total>len(candidate.get('actions',[])) or any(a.get('large_candidate') for a in candidate.get('actions',[])))))
+        self.all_changes.setText('查看完整笔记' if note else f'查看完整的 {total} 项变更')
         waiting=self._pending_connection_send is not None
-        self.send.setText('停止' if self.active_job_id else '取消等待发送' if waiting else '连接并发送' if self.desktop_connection_blocked() else '发送');self.send.setEnabled(ready and not self.mutating and not self.applying and (bool(self.active_job_id) or self.ai_enabled))
+        if self.active_job_id:
+            caption='在 Codex 中停止' if self.uses_desktop_queue() and self.active_progress.get('provider_turn_id') else '撤回消息' if self.uses_desktop_queue() else '停止'
+        elif waiting:
+            caption='取消等待发送'
+        else:
+            caption='连接并发送' if self.desktop_connection_blocked() else '发送到 Codex' if self.uses_desktop_queue() else '发送'
+        self.send.setText(caption);self.send.setEnabled(ready and not self.mutating and not self.applying and (bool(self.active_job_id) or self.ai_enabled))
+        self.resume_button.setText('在 Codex 中从已保存进度继续' if self.uses_desktop_queue() else '从已保存进度继续')
         self.attach.setEnabled(not self.mutating);self.prompt.setReadOnly(self.mutating)
         can_open=not self.mutating and (not self.active_job_id or self.execution_mode=='desktop_shared')
         self.open_codex.setVisible(bool(self.thread_id()));self.open_codex.setEnabled(can_open);self.open_codex.setToolTip('在 Codex 查看消息与处理进度' if can_open and self.execution_mode=='desktop_shared' else '处理结束后可在 Codex 查看' if not can_open else '在 Codex 查看这次讨论')
@@ -406,7 +459,8 @@ class AssistanceDialog(QDialog):
         if self.navigation_error:self.status.setText(self.status.text()+' '+self.navigation_error)
 
     def send_or_stop(self):
-        if self.active_job_id:self.cancel_job()
+        if self.active_job_id and self.uses_desktop_queue() and self.active_progress.get('provider_turn_id'):self.open_codex_thread()
+        elif self.active_job_id:self.cancel_job()
         elif self._pending_connection_send is not None:self.cancel_pending_connection_send()
         else:self.start_job()
 
@@ -423,8 +477,11 @@ class AssistanceDialog(QDialog):
             else:self.update_controls()
             return
         payload={'scope':self.scope,'text':text}
+        if self.uses_desktop_queue():payload['use_codex_session_permissions']=True
         if self.intent=='daily_plan' and text==self.initial_planning_prompt:payload['request_plan']=True
-        if self.intent=='course_notes':payload['skill_id']='course-notes'
+        if self.intent=='course_notes':
+            payload['skill_id']='course-notes'
+            if self.note_id:payload['note_id']=self.note_id
         if self.attachment_dirty:payload['source_ids']=list(self.selected_ids)
         self.navigation_error='';self.mutating=True;self.generation+=1;self.full_job={};self.proposal_loading=None;self.apply.setEnabled(False);self.operation_serial+=1;operation=self.operation_serial;version=self.attachment_version
         key=(self.outgoing or {}).get('id') or 'outgoing:'+str(uuid.uuid4())
@@ -442,7 +499,9 @@ class AssistanceDialog(QDialog):
     def accept_send(self,receipt,operation):
         if self.closed or operation!=self.operation_serial or not self.current_epoch(receipt) or not self.outgoing:return
         pending=self.outgoing;payload=pending['payload'];text=pending['text']
-        if payload.get('skill_id')=='course-notes' or self.intent=='daily_plan':self.intent=None
+        if payload.get('skill_id')=='course-notes':
+            self.intent=None;self.note_id=None
+        elif self.intent=='daily_plan':self.intent=None
         self.mutating=False;self.generation+=1;self.showing_older=False;self.loading_older=False;result=receipt.get('result',receipt);self.conversation=result.get('conversation') or self.conversation
         self.active_job_id=(result.get('job') or {}).get('id') or (self.conversation or {}).get('active_job_id')
         self.auto_focus_job=self.active_job_id if self.execution_mode=='desktop_shared' else None
@@ -535,8 +594,9 @@ class AssistanceDialog(QDialog):
             if self.closed or generation!=self.generation or identifier!=self.job_id or not self.current_epoch(result):return
             self.proposal_loading=None;self.full_job=result.get('job',{})
             preview=(self.full_job.get('result') or {}).get('plan_preview')
-            self.apply.setText('保存到 '+preview['date']+' 的每日计划' if preview else '核对后保存这些变更')
-            self.render_history(force=True)
+            self.apply.setText('保存到 '+preview['date']+' 的每日计划' if preview else
+                               '核对后保存笔记' if self.note_proposal() else '核对后保存这些变更')
+            self.update_controls();self.render_history(force=True)
         def failed(error):
             if not self.closed and generation==self.generation and identifier==self.job_id and self.current_epoch():self.proposal_loading=None;self.error(error)
         self.bridge.query('job',loaded,failed,id=identifier)
@@ -546,6 +606,8 @@ class AssistanceDialog(QDialog):
         visible_reply='\n'.join(m.get('text','') for m in self.messages.values() if m.get('job_id')==self.job_id and m.get('role')=='assistant')
         unknowns=[str(x) for x in result.get('unknowns',[]) if str(x) not in visible_reply]
         if unknowns:lines+=['仍需确认']+['• '+x for x in unknowns]+['']
+        if self.note_proposal() and result.get('actions'):
+            return '\n'.join(lines+['草稿正文见「查看完整笔记」。'])
         for action in result.get('actions',[]):
             payload=action.get('payload') or {};command=action.get('command');title=payload.get('title') or ''
             names={'revise_plan':'调整每日计划','add_to_plan':'加入每日计划','set_task_completion':'记录任务完成情况','submit_daily_review':'记录逐项复盘','apply_timetable':'保存每周课表框架','create':'新建'+label_type(payload.get('type')),'update':'更新记录','record_feedback':'记录明确反馈','create_plan':'保存每日计划','save_review':'保存回顾','set_recurring_rule':'固定准备事项','set_recovery_task':'登记补课或补欠','record_recovery_progress':'记录补欠进度'}

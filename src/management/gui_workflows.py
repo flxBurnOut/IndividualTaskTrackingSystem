@@ -1364,9 +1364,11 @@ class SettingsDialog(QDialog):
         data_layout.addWidget(data_note)
         backup = QPushButton("创建并核验备份")
         backup.clicked.connect(self.backup)
+        review_originals=QPushButton('核对未登记原文件')
+        review_originals.clicked.connect(self.review_originals)
         restore = QPushButton("恢复备份到新目录")
         restore.clicked.connect(self.restore)
-        backup_actions=ActionRow();backup_actions.addWidget(backup);backup_actions.addWidget(restore);data_layout.addWidget(backup_actions)
+        backup_actions=ActionRow();backup_actions.addWidget(backup);backup_actions.addWidget(restore);backup_actions.addWidget(review_originals);data_layout.addWidget(backup_actions)
         self.data_result = QTextBrowser()
         data_layout.addWidget(self.data_result, 1)
         self.data_result.hide()
@@ -2073,10 +2075,17 @@ class SettingsDialog(QDialog):
         self.load()
         self.saved({})
 
+    def review_originals(self):
+        from .gui_academic import OriginalsDialog
+        OriginalsDialog(self.bridge,self).exec()
+
     def backup(self):
+        target = QFileDialog.getExistingDirectory(self, "选择完整备份的存放目录")
+        if not target:
+            return
         self.data_result.show()
         self.data_result.setPlainText("正在建立一致快照并核验资料…")
-        self.bridge.command("backup", {}, lambda r: self.data_result.setPlainText("备份结果\n" + readable(r.get("result", r))), self.error)
+        self.bridge.command("backup", {"target_dir":target,"summary_only":True}, lambda r: self.data_result.setPlainText("备份结果\n" + readable(r.get("result", r))), self.error)
 
     def restore(self):
         path = QFileDialog.getExistingDirectory(self, "选择已有备份目录")
@@ -2095,7 +2104,7 @@ class SettingsDialog(QDialog):
         target_dir = str(Path(target) / name)
         self.data_result.show()
         self.data_result.setPlainText("正在核验备份并恢复到新目录…")
-        self.bridge.command("restore_backup", {"path": path, "target_dir": target_dir}, lambda r: self.data_result.setPlainText("恢复结果\n" + readable(r.get("result", r)) + f"\n\n恢复的数据位置：{target_dir}\n关闭当前窗口后，可用启动器选择这个数据位置。"), self.error)
+        self.bridge.command("restore_backup", {"path": path, "target_dir": target_dir,"summary_only":True}, lambda r: self.data_result.setPlainText("恢复结果\n" + readable(r.get("result", r)) + f"\n\n恢复的数据位置：{target_dir}\n关闭当前窗口后，可用启动器选择这个数据位置。"), self.error)
 
 
 

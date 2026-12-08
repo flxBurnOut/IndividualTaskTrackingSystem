@@ -64,6 +64,7 @@ TYPES = {t["id"]: t for t in [
 ]}
 
 # Additional typed evidence fields; no actual personal values are seeded.
+TYPES['course']['statuses'] = {**STATUSES, 'done':'已结课'}
 TYPES['course']['fields'] += [field('term','学期'),field('semester_start','第一教学周周一','date'),field('semester_end','学期结束日期','date')]
 TYPES['attempt']['parent_types'].append('assessment')
 TYPES['attempt']['fields'] += [field('performed', '已实际作答', 'boolean'), field('business_date', '作答日期', 'date'), field('mastery_verified', '已验证掌握', 'boolean'), field('resolved', '错误已解决', 'boolean')]

@@ -270,8 +270,13 @@ def prepare_context(core,p):
             if e['archived'] or e['type'] not in {'asset','artifact'}:raise BusinessError('source_unavailable','资料尚未保存为软件副本。')
             versions[identifier]=e['version']
     import re
+    from .skill_workflows import explicitly_leave_notes, select_skill
+    text=p.get('text') if isinstance(p.get('text'),str) else ''
     new_selection='source_ids' in p and bool(ids) and set(ids)!=set(previous)
-    requested=bool(p.get('skill_id')) or bool(re.search(r'课件|资料|评分|考核|笔记|提取|导入|解析|全文|课表|syllabus|material|extract|read.*(?:source|file|timetable)',p.get('text',''),re.I))
+    requested=bool(select_skill(p) and not p.get('note_id')) or bool(
+        re.search(r'课件|资料|评分|考核|提取|导入|解析|全文|课表|syllabus|material|extract|read.*(?:source|file|timetable)',text,re.I)
+        and not explicitly_leave_notes(text)
+    )
     analyze=bool((versions or source_owner) and (new_selection or requested))
     return {'source_context':[],'local_images':[],'source_versions':versions,
             'source_owner_scope':source_owner,'analyze_materials':analyze}
@@ -288,6 +293,9 @@ def apply_source_action(core,c,job,action,rid):
     value=json.loads(job['input']) if isinstance(job.get('input'),str) else job.get('input') or {}
     scope=value.get('conversation_scope') or {}
     payload=action['payload']
+    if value.get('note_workflow') is not None:
+        from .course_note_flow import check_action
+        check_action(core, c, value, action)
     if scope.get('kind')=='course':
         from .course_scope import check
         check(core,c,scope['entity_id'],action)

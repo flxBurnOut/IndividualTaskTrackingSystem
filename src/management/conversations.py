@@ -165,7 +165,9 @@ def _scope_facts(core, c, scope):
         from .timetable import timetables
         owner = core.store.get(c, scope['entity_id'])
         current = timetables(core, c, {'id': owner['id']})
-        courses = [core.store.entity(r) for r in c.execute("SELECT * FROM entities WHERE type='course' AND archived=0 ORDER BY title LIMIT 101")]
+        from .academic_terms import member, scope_filter
+        clause,args = scope_filter(c,member(c,owner['id']) or 'current',active_courses=True)
+        courses = [core.store.entity(r) for r in c.execute("SELECT * FROM entities WHERE type='course' AND archived=0 AND "+clause+" ORDER BY title LIMIT 101",args)]
         return {'scope': scope, 'owner': owner, 'timetable': current,
                 'available_courses': [{'id': e['id'], 'title': e['title']} for e in courses[:100]],
                 'course_coverage_complete': len(courses) <= 100,
@@ -207,11 +209,11 @@ def _scope_facts(core, c, scope):
 
 
 def send(core, c, p, rid, prepared=None):
-    if not isinstance(p, dict) or set(p) - {'scope', 'text', 'source_ids', 'skill_id', 'request_plan'}:
+    if not isinstance(p, dict) or set(p) - {'scope', 'text', 'source_ids', 'skill_id', 'request_plan', 'use_codex_session_permissions', 'note_id'}:
         raise BusinessError('validation', '讨论只接受范围、消息、已登记资料编号和已安装技能。')
     scope = _scope(c, p.get('scope'))
-    from .skill_workflows import select_skill, skill_context
-    selected_skill = select_skill(p)
+    from .skill_workflows import COURSE_NOTES, select_skill, skill_context
+    from . import course_note_flow
     if type(p.get('request_plan',False)) is not bool or p.get('request_plan') and scope['kind']!='daily_plan':
         raise BusinessError('validation','生成计划需要明确的每日计划范围。')
     text = p.get('text')
@@ -222,6 +224,15 @@ def send(core, c, p, rid, prepared=None):
         raise BusinessError('validation', '资料编号格式无效。')
     existing = c.execute('SELECT * FROM conversations WHERE scope_key=?', (_scope_key(scope),)).fetchone()
     conversation = _conversation(existing)
+    prior_note = (course_note_flow.previous_turn(c, conversation, core.store.meta(c, 'epoch'))
+                  if scope['kind'] in course_note_flow.SCOPES else None)
+    selected_skill = select_skill(p, previous_skill=COURSE_NOTES if prior_note else None)
+    if scope['kind'] not in course_note_flow.SCOPES:
+        selected_skill = None
+    if 'note_id' in p and scope['kind'] not in {'course', 'object'}:
+        raise BusinessError('note_scope', '请从笔记详情进入所属事项后再修订笔记。')
+    note_workflow = (course_note_flow.prepare(core, c, scope, p, prior_note)
+                     if selected_skill == COURSE_NOTES else None)
     requested = source_ids if 'source_ids' in p else conversation['source_ids'] if conversation else []
     prepared = prepared or {}
     source_versions = prepared.get('source_versions', {})
@@ -257,6 +268,15 @@ def send(core, c, p, rid, prepared=None):
              'history': history, 'provider_thread_id': conversation['provider_thread_id'],
              'context_ids': [scope['entity_id']] if scope.get('entity_id') else [], 'source_ids':sources,
              'source_owner_scope':prepared.get('source_owner_scope'),'analyze_materials':prepared.get('analyze_materials',bool(sources))}
+    if 'use_codex_session_permissions' in p:
+        if type(p['use_codex_session_permissions']) is not bool:
+            raise BusinessError('validation', '请明确是否在当前 Codex 会话权限下发送。')
+        value['use_codex_session_permissions'] = p['use_codex_session_permissions']
+    if note_workflow is not None:
+        value['note_workflow'] = note_workflow
+        target = note_workflow.get('target')
+        if target and target['id'] not in value['context_ids']:
+            value['context_ids'].append(target['id'])
     value['previous_operation'] = prior_operation
     value['ai_config'] = dict(core.store.meta(c,'settings').get('ai',{}))
     if conversation['provider_thread_id']:
@@ -283,8 +303,16 @@ def send(core, c, p, rid, prepared=None):
         value['scope_title']=core.store.get(c,scope['entity_id'])['title']
     if selected_skill:
         selected=skill_context(selected_skill)
-        value['context']['selected_skill'] = {'id':selected['id'],'sha256':selected['sha256'],'reader':'read_context_item(@skill)'}
+        value['context']['selected_skill'] = {'id':selected['id'],'version':selected['version'],
+                                             'sha256':selected['sha256'],'reader':'read_context_item(@skill)'}
         value['skill_id'] = selected_skill
+        if '@skill' not in value['context']['special_items']:
+            value['context']['special_items'].append('@skill')
+    if note_workflow is not None:
+        value['context']['note_workflow'] = course_note_flow.envelope(note_workflow)
+        if note_workflow.get('draft_job_id'):
+            value['context']['special_items'].append('@note_draft')
+        value['allowed_commands'] = [] if note_workflow['discussion_only'] else ['create', 'update']
     if scope['kind'] == 'timetable':
         value['allowed_commands'] = ['apply_timetable']
     if planning_day:

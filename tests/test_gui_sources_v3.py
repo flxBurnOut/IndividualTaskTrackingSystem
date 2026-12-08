@@ -237,3 +237,52 @@ def test_notes_shortcut_does_not_lock_later_discussion_into_skill(app):
         assert 'skill_id' not in bridge.commands[-1]['payload']
         assert bridge.commands[-1]['payload']['text']=='现在请登记我落下的课程'
     finally:dialog.close()
+
+
+def test_bound_note_uses_one_full_markdown_preview_after_paging(app, monkeypatch):
+    import json
+    from management.gui_workspace import NoteReader
+    bridge=ControlledBridge()
+    dialog=AssistanceDialog(bridge,intent='course_notes',note_id='original-note',
+                            scope={'kind':'course','entity_id':'selected-course'})
+    try:
+        ready_conversation(dialog,bridge)
+        dialog.prompt.setPlainText('只改 Topic 3')
+        dialog.start_job()
+        assert bridge.commands[-1]['payload']['note_id']=='original-note'
+        bridge.commands[-1]['callback']({'result':{'job':{'id':'notes-job'}}})
+        bridge.deliver('conversation',conversation_result('notes-job',text='只改了 Topic 3。'))
+        bridge.deliver('job',{'job':{'id':'notes-job','status':'awaiting_review',
+            'input':{'note_workflow':{'target':{'id':'original-note','title':'位移笔记'}}},
+            'result':{'summary':'只改了 Topic 3。','actions':[{'large_candidate':True}],
+                      'actions_total':1,'action_reader':{'operation_id':'synthetic-op'}}}},id='notes-job')
+        assert not dialog.all_changes.isHidden() and dialog.all_changes.text()=='查看完整笔记'
+        assert '查看完整笔记' in dialog.proposal_text()
+        content='# Topic 3\n\n'+('正文保留关键推导。\n\n'*5000)+'最终一行。'
+        received=[]
+        real=NoteReader.set_note_text
+        def capture(self,text,fmt=None):
+            received.append(text)
+            real(self,text,fmt)
+        monkeypatch.setattr(NoteReader,'set_note_text',capture)
+        dialog.show_all_changes()
+        payload=json.dumps({'command':'update','payload':{'id':'original-note','version':1,
+                    'patch':{'data':{'content':content,'source_text':'位移讲义 p. 2'}}},'reason':'指定修订'},ensure_ascii=False)
+        split=10000
+        assert received==[]
+        bridge.deliver('candidate_actions',{'json_fragment':payload[:split],'next_offset':split,'next_after':0},
+                       offset=0)
+        assert received==[]
+        bridge.deliver('candidate_actions',{'json_fragment':payload[split:],'next_offset':None,'next_after':None},
+                       offset=split)
+        assert received==[content]
+        reader=dialog.dialogs[-1].findChild(NoteReader)
+        assert '最终一行。' in reader.toPlainText() and '位移讲义' not in reader.toPlainText()
+        assert [call['name'] for call in bridge.commands]==['send_message']
+    finally:
+        # The test does not show the parent dialog. Explicitly close the preview
+        # so its visible Qt window cannot affect later shutdown-guard tests.
+        for preview in list(dialog.dialogs):
+            preview.close()
+        dialog.close()
+        app.processEvents()

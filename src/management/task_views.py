@@ -68,6 +68,9 @@ def task_pool(core, c, p):
     search = str(p.get('search') or '').strip()[:200]
     limit, offset = max(1, min(100, int(p.get('limit', 30)))), max(0, int(p.get('offset', 0)))
     clauses, args = ["e.status NOT IN ('cancelled','draft')"], []
+    if not p.get('owner_id') and group not in ('all','done'):
+        from .academic_terms import visible
+        clauses.append(visible(c,'e.id'))
     if p.get('task_ids') is not None:
         ids = p['task_ids']
         if not isinstance(ids, list) or len(ids) > 100 or any(not isinstance(i, str) or not i for i in ids):

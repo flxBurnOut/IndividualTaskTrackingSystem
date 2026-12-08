@@ -14,7 +14,7 @@ import re
 import uuid
 from .schemas import BusinessError
 from .storage import now
-from .resources import _plain_path, _digest, _publish_new, ResourceError, RESERVED
+from .resources import _archive_path, _digest, _publish_new, ResourceError, RESERVED
 
 ROOT_NAME = '原文件'
 
@@ -59,7 +59,7 @@ def _subdirs(core, c, folder):
             except BusinessError: continue
             found.add(candidate)
         if len(found) >= 500: truncated = True; break
-    base = _plain_path(root(core) / relative(folder)); queue = [('', base, 0)]; scanned = 0
+    base = _archive_path(root(core) / relative(folder)); queue = [('', base, 0)]; scanned = 0
     while queue and len(found) < 500 and scanned < 5000:
         parent, path, depth = queue.pop(0)
         if not path.exists(): continue
@@ -70,7 +70,7 @@ def _subdirs(core, c, folder):
                 if not entry.is_dir(follow_symlinks=False): continue
                 candidate = (parent + '/' if parent else '') + entry.name
                 try:
-                    subdirectory(candidate); child = _plain_path(entry.path)
+                    subdirectory(candidate); child = _archive_path(entry.path)
                 except (BusinessError, ResourceError): continue
                 found.add(candidate)
                 if depth < 7: queue.append((candidate, child, depth + 1))
@@ -98,7 +98,7 @@ def location(core, c, entity):
     rel = relative(rel or _preferred(core, c, data, data.get('original_name') or entity['title'], owner))
     parent = posixpath.dirname(rel)
     subdir = '' if parent.casefold() == folder.casefold() else parent[len(folder)+1:] if parent.casefold().startswith(folder.casefold()+'/') else None
-    path = _plain_path(root(core) / rel)
+    path = _archive_path(root(core) / rel)
     return {'path': str(path), 'relative_path': rel, 'subdir': subdir, 'owner_id': owner,
             'exists': path.is_file(), 'sha256': data.get('sha256'), 'size': data.get('size'), 'read_only_copy': True}
 
@@ -122,7 +122,12 @@ def destinations(core, p):
         _owner(core,c,owner)
         folder = _folder(core,c,owner); choices, truncated = _subdirs(core,c,folder)
         rows = [{'subdir':'', 'label':'归属根目录'}] + [{'subdir':value, 'label':value} for value in choices]
-    return {'owner_id':owner, 'path':str(root(core)/folder), 'root_relative_path':folder,
+        academic_label=''
+        if owner:
+            academic=c.execute("""WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT e.parent_id FROM entities e JOIN ancestors a ON e.id=a.id WHERE e.parent_id IS NOT NULL)
+                SELECT t.title,e.title FROM academic_members m JOIN academic_terms t ON t.id=m.term_id JOIN entities e ON e.id=m.entity_id WHERE e.id IN (SELECT id FROM ancestors) LIMIT 1""",(owner,)).fetchone()
+            if academic:academic_label=' · '.join(academic)
+    return {'academic_label':academic_label,'owner_id':owner, 'path':str(root(core)/folder), 'root_relative_path':folder,
             'items':rows[offset:offset+limit], 'total':len(rows),
             'next_offset':offset+limit if offset+limit < len(rows) else None,
             'requires_choice':bool(choices) or truncated, 'truncated':truncated, 'current':current}
@@ -156,7 +161,7 @@ def safe_name(value):
 
 
 def root(core):
-    path=_plain_path(core.root/ROOT_NAME);path.mkdir(exist_ok=True)
+    path=_archive_path(core.root/ROOT_NAME);path.mkdir(exist_ok=True)
     return path
 
 
@@ -187,7 +192,7 @@ def folder_path(core,owner_id=None):
     if owner_id is None:return root(core)
     with core.store.lock,core.store.connect() as c:
         c.execute('BEGIN IMMEDIATE');folder=_folder(core,c,owner_id);c.commit()
-    path=_plain_path(root(core)/relative(folder));path.mkdir(parents=True,exist_ok=True)
+    path=_archive_path(root(core)/relative(folder));path.mkdir(parents=True,exist_ok=True)
     return path
 
 
@@ -199,8 +204,8 @@ def _preferred(core,c,data,name,owner_id):
 
 
 def _publish(core,data,rel,stamp=None):
-    rel=relative(rel);path=_plain_path(root(core)/rel);path.parent.mkdir(parents=True,exist_ok=True)
-    path=_plain_path(path)
+    rel=relative(rel);path=_archive_path(root(core)/rel);path.parent.mkdir(parents=True,exist_ok=True)
+    path=_archive_path(path)
     if path.exists():
         stat=path.stat()
         if stamp and stamp.get('size')==stat.st_size and stamp.get('mtime_ns')==stat.st_mtime_ns:
@@ -211,11 +216,11 @@ def _publish(core,data,rel,stamp=None):
     source=core.resources._blob(data['sha256'],verify=False)
     # Stage near the data root: a long legacy parent plus a UUID temporary
     # name can exceed Win32 MAX_PATH even when the final filename is valid.
-    partial=_plain_path(core.resources.root/'.staging'/('library-'+uuid.uuid4().hex+'.partial'))
+    partial=_archive_path(core.resources.root/'.staging'/('library-'+uuid.uuid4().hex+'.partial'))
     with core.resources._reservation(data['size']):
         try:
             core.resources._copy_verified(source,partial,data['sha256'],data['size'])
-            _plain_path(path)
+            _archive_path(path)
             _publish_new(partial,path)
         finally:
             if partial.exists():partial.unlink()
@@ -310,7 +315,7 @@ def prepare_refile(core, p):
         plan = {'id':entity['id'], 'version':entity['version'], 'owner_id':owner,
                 'sha256':entity['data']['sha256'], 'size':entity['data']['size'],
                 'old_relative_path':old['relative_path'], 'new_relative_path':target, 'subdir':subdir}
-    path = _plain_path(root(core)/old['relative_path'])
+    path = _archive_path(root(core)/old['relative_path'])
     if path.exists() and _digest(path) != (plan['sha256'],plan['size']):
         raise BusinessError('edited_copy', '原位置的文件已被外部修改，已保留；请先作为新版本导入再整理。')
     try: published = _publish(core,entity['data'],target)
@@ -331,7 +336,7 @@ def apply_refile(core, c, p, rid, prepared):
         raise BusinessError('entity_conflict', '资料或归属已变化，原文件保留，请重新核对。')
     from .sources import _owner
     _owner(core,c,actual['owner_id'])
-    target = _plain_path(root(core)/relative(prepared['new_relative_path']))
+    target = _archive_path(root(core)/relative(prepared['new_relative_path']))
     if _digest(target) != (prepared['sha256'],prepared['size']):
         raise BusinessError('edited_copy', '准备好的目标副本发生变化，尚未更新资料位置。')
     new = copy.deepcopy(old)
@@ -356,10 +361,10 @@ def _other_reference(core,c,identifier,rel):
 
 
 def _remove_old(path, digest, size):
-    path = _plain_path(path,file=True)
+    path = _archive_path(path,file=True)
     if _digest(path) != (digest,size):
         raise BusinessError('edited_copy', '旧位置已有外部修改，保留该副本。')
-    path = _plain_path(path,file=True)
+    path = _archive_path(path,file=True)
     path.chmod(0o600)
     path.unlink()
 
@@ -383,10 +388,10 @@ def finish_refile(core, request_id):
             elif _other_reference(core,c,plan['id'],oldrel):
                 cleanup = {'status':'retained_shared','message':'归档已更新；旧位置仍被其他资料引用，已保留共用副本。'}
             else:
-                current_path = _plain_path(actual['path'],file=True)
+                current_path = _archive_path(actual['path'],file=True)
                 if _digest(current_path) != (plan['sha256'],plan['size']):
                     raise BusinessError('library_target_changed', '当前归档文件已变化，暂不清理旧副本。')
-                path = _plain_path(root(core)/relative(oldrel))
+                path = _archive_path(root(core)/relative(oldrel))
                 if path.exists(): _remove_old(path,plan['sha256'],plan['size'])
                 cleanup = {'status':'removed','message':'新位置已保存并核验，旧位置已清理。'}
     except (BusinessError,ResourceError,OSError) as error:
@@ -418,7 +423,12 @@ def browse(core,p):
             scope='WITH RECURSIVE scope(id) AS (SELECT ? UNION SELECT e.id FROM entities e JOIN scope s ON e.parent_id=s.id) '
             where+=' AND (json_extract(e.data,\'$.source_owner_id\') IN (SELECT id FROM scope) OR e.parent_id IN (SELECT id FROM scope) OR EXISTS (SELECT 1 FROM links l WHERE l.target_id=e.id AND l.source_id IN (SELECT id FROM scope)))'
             args.append(owner_id)
-        else:scope=''
+        else:
+            from .academic_terms import asset_filter
+            scope=''
+            clause,extra=asset_filter(c,p.get('term_scope'))
+            where+=clause
+            args.extend(extra)
         total=c.execute(scope+'SELECT count(*) FROM entities e WHERE '+where,args).fetchone()[0]
         items=[core.store.entity(r) for r in c.execute(scope+'SELECT e.* FROM entities e WHERE '+where+' ORDER BY e.id LIMIT ? OFFSET ?',[*args,limit,offset])]
         stamps={r['entity_id']:dict(r) for r in c.execute('SELECT * FROM library_files WHERE entity_id IN ('+','.join('?' for _ in items)+')',[e['id'] for e in items])} if items else {}
@@ -428,7 +438,7 @@ def browse(core,p):
             stamp=stamps.get(entity['id'])
             canonical=entity['data'].get('library_relative_path')
             if stamp and stamp['sha256']==entity['data']['sha256'] and (not canonical or canonical==stamp['relative_path']):
-                candidate=_plain_path(root(core)/relative(stamp['relative_path']))
+                candidate=_archive_path(root(core)/relative(stamp['relative_path']))
                 if candidate.is_file():
                     stat=candidate.stat()
                     if (stat.st_size,stat.st_mtime_ns)==(stamp['size'],stamp['mtime_ns']):continue

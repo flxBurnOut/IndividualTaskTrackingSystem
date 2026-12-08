@@ -460,6 +460,8 @@ async def main(work_dir, report_path):
         if result.returncode:
             raise RuntimeError(result.stderr or result.stdout)
         client = Client(data, autostart=False)
+        report['sqlite_version'] = client.query('diagnostics')['sqlite_version']
+        assert report['sqlite_version']
         shim = EXE.with_name('PersonalManagementCodex.exe')
         assert shim.is_file(), 'Missing desktop connection adapter'
         connection = client.query('codex_connection')

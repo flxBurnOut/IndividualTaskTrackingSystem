@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QSize, Qt, Signal, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QDateEdit,
     QProxyStyle, QStyle, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QTextBrowser, QSizePolicy,
 )
@@ -251,7 +251,7 @@ class HierarchyTree(QTreeWidget):
             if generation == self.generation:
                 self.error.emit(error)
         types = [kind for kind, definition in self.type_map.items() if kind in TREE_TYPES or definition.get("module") not in (None, "builtin")]
-        self.bridge.query("list", loaded, failed, parent_id=identifier, types=types, limit=100, offset=offset)
+        self.bridge.query("list", loaded, failed, parent_id=identifier, types=types, limit=100, offset=offset, term_scope=getattr(self,"term_scope","current"))
 
     def _expanded_item(self, item):
         if not item.data(0, Qt.ItemDataRole.UserRole + 1):
@@ -338,6 +338,17 @@ def preparation_label(entity):
 
 
 class NoteReader(QTextBrowser):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+
+    def set_note_text(self, text, content_format=None):
+        if content_format == 'plain':
+            self.setPlainText(text)
+        else:
+            self.setMarkdown(text)
+
     def loadResource(self, resource_type, url):
         return None
 
@@ -478,10 +489,8 @@ class TaskDetailDialog(QDialog):
             if data.get(key):
                 details_layout.addWidget(plain_label(heading, "SectionHeading"))
                 if entity["type"] == "note" and key == "content":
-                    content = NoteReader(); content.setOpenExternalLinks(False); content.setOpenLinks(False); content.setMinimumHeight(260)
-                    text = str(data[key])
-                    if data.get("content_format") == "markdown" or re.search(r"(?m)^#{1,6}\s|^[-*]\s", text): content.setMarkdown(text)
-                    else: content.setPlainText(text)
+                    content = NoteReader(); content.setMinimumHeight(260)
+                    content.set_note_text(str(data[key]), data.get("content_format"))
                 else:
                     content = plain_label(str(data[key])); content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 details_layout.addWidget(content)
@@ -839,7 +848,15 @@ class WorkspacePage(QWidget):
         top.addWidget(refresh)
         collapse = make_button("收起", lambda: self.toggle_sidebar(True)); collapse.setToolTip("收起项目目录，保留当前选择"); top.addWidget(collapse)
         directory_layout.addLayout(top)
+        period_actions=QHBoxLayout()
+        self.period_filter=QComboBox()
+        for text,value in (('当前学期','current'),('往期课程','history'),('全部学期','all'),('未分配学期','unassigned')):
+            self.period_filter.addItem(text,value)
+        period_actions.addWidget(self.period_filter,1)
+        period_actions.addWidget(make_button('学期管理',self.manage_terms))
+        directory_layout.addLayout(period_actions)
         self.tree = HierarchyTree(bridge)
+        self.period_filter.currentIndexChanged.connect(self.change_period)
         self.tree.object_selected.connect(self.open_object)
         self.tree.changed.connect(self.saved)
         self.tree.error.connect(self.show_error)
@@ -859,6 +876,16 @@ class WorkspacePage(QWidget):
         split.setStretchFactor(1, 1)
         layout.addWidget(split)
         self.empty()
+
+    def change_period(self,*_):
+        self.tree.term_scope=self.period_filter.currentData()
+        self.tree.refresh()
+
+    def manage_terms(self):
+        from .gui_academic import AcademicDialog
+        dialog=AcademicDialog(self.bridge,self,self.saved)
+        dialog.exec()
+        self.reload_periods()
 
     def set_assistants_visible(self, visible):
         self.assistants_visible = bool(visible)
@@ -885,9 +912,22 @@ class WorkspacePage(QWidget):
         self.set_sidebar_collapsed(collapsed)
         self.sidebar_collapsed_changed.emit(self.sidebar_collapsed)
 
+    def reload_periods(self):
+        def loaded(result):
+            selected = self.period_filter.currentData()
+            self.period_filter.blockSignals(True)
+            while self.period_filter.count()>4:
+                self.period_filter.removeItem(4)
+            for term in result.get('items', []):
+                self.period_filter.addItem(term['title'],term['id'])
+            self.period_filter.setCurrentIndex(max(0,self.period_filter.findData(selected)))
+            self.period_filter.blockSignals(False)
+        self.bridge.query('academic_terms',loaded,self.show_error)
+
     def set_types(self, types):
         self.type_map = types
         self.tree.set_types(types)
+        self.reload_periods()
 
     def show_error(self, error):
         message = error.get("message", str(error))
@@ -951,6 +991,8 @@ class WorkspacePage(QWidget):
         header = QVBoxLayout()
         heading = QVBoxLayout()
         heading.addWidget(plain_label(entity["title"], "PageTitle"))
+        if entity.get("academic_term_title"):
+            heading.addWidget(plain_label(entity["academic_term_title"]+(" · 已结课" if entity.get("course_closed") else ""), "Quiet"))
         heading.addWidget(plain_label(self.type_map.get(entity["type"], {}).get("label", label_type(entity["type"])), "Quiet"))
         header.addLayout(heading)
         header_actions = ActionRow()
@@ -958,6 +1000,8 @@ class WorkspacePage(QWidget):
         edit_button = make_button("编辑", lambda: self.on_edit(entity))
         edit_button.setEnabled(not self.type_map.get(entity["type"], {}).get("read_only", False))
         header_actions.addWidget(edit_button)
+        from .gui_academic import LinksDialog
+        header_actions.addWidget(make_button("查看关联",lambda:LinksDialog(self.bridge,entity["id"],self).exec()))
         if entity['type'] in {'domain','project','course','activity','phase','task','goal'}:
             from .gui_library import open_library
             folder=make_button('打开文件夹')
@@ -1108,6 +1152,9 @@ class WorkspacePage(QWidget):
             create.setMenu(create_menu); inner.addWidget(create)
             if file.get('type')=='asset' and data.get('sha256') and not is_reference:
                 inner.addWidget(make_button('移动原件…', lambda _, item=file: self.refile_source(item)))
+                cleanup=bool(file.get('cleanup_marked'))
+                create_menu.addAction('取消待清理标记' if cleanup else '标记为待清理',lambda _=False,item=file,marked=not cleanup:self.bridge.command(
+                    'mark_academic_cleanup',{'id':item['id'],'version':item['version'],'marked':marked},self.saved,self.show_error))
             self.content_layout.addWidget(row)
         file_next = result.get("files_next_offset")
         if self.files_offset or file_next is not None:
@@ -1220,7 +1267,7 @@ class WorkspacePage(QWidget):
         visited = {note["id"]}
         def owner(record):
             if record.get("type") in {"course", "project", "activity", "domain"} or not record.get("parent_id"):
-                self.on_codex(record, intent="course_notes"); return
+                self.on_codex(record, intent="course_notes", note_id=note["id"]); return
             parent_id = record["parent_id"]
             if parent_id in visited or len(visited) >= 20:
                 self.show_error({"message": "笔记归属需要核对，请从相应课程打开整理入口。"}); return

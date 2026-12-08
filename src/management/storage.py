@@ -105,6 +105,8 @@ class Store:
             initialize_context(c)
             from .recurring import initialize as initialize_recurring
             initialize_recurring(c)
+            from .academic_terms import initialize as initialize_academic_terms
+            initialize_academic_terms(c)
             for k, value in {"epoch": new_id(), "revision": 0, "schema_version": 1, "settings": DEFAULT_SETTINGS}.items():
                 c.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (k, encode(value)))
             if self.meta(c, "schema_version") != 1:

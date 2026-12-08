@@ -152,7 +152,8 @@ class CodexConnectionController(QObject):
         state = value.get('state') or ('ready' if value.get('ready') else 'disconnected')
         if state == 'ready' and value.get('ready') is not True:
             state = 'disconnected'
-        self._details = {key: value[key] for key in ('desktop_version', 'checked_at', 'project_ready', 'mcp_ready') if key in value}
+        self._details = {key: value[key] for key in ('desktop_version', 'checked_at', 'project_ready',
+            'mcp_ready', 'transport', 'queue_ready') if key in value}
         self._set_state(state, value.get('message', ''), value.get('code', ''))
         self._schedule(retry=state in {'error', 'disconnected', 'unsupported'})
 

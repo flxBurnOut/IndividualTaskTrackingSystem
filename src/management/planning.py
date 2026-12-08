@@ -247,7 +247,8 @@ def warning_scan(core, c, day):
     from .daily_flow import completed_on_or_before
     presenter=Presenter(core,c)
     risks = []
-    rows = c.execute("SELECT * FROM entities WHERE type IN ('task','project','assessment','milestone','event') AND archived=0 AND status NOT IN ('cancelled','draft') AND (status!='done' OR type='task')")
+    from .academic_terms import visible
+    rows = c.execute("SELECT * FROM entities WHERE type IN ('task','project','assessment','milestone','event') AND archived=0 AND status NOT IN ('cancelled','draft') AND (status!='done' OR type='task') AND "+visible(c,'id'))
     for row in rows:
         entity = core.store.entity(row)
         if entity['type']!='event' and completed_on_or_before(core,c,entity,day):

@@ -101,7 +101,7 @@ class _DeadlineReader:
         return result
 
 
-def reconcile_pending(core, job, thread, gateway, workspace, reader_factory):
+def reconcile_pending(core, job, thread, gateway, workspace, reader_factory, *, queue=None):
     """Reconcile only same-epoch/thread native intents belonging to other jobs.
 
     Returns None when every selected request has an exact terminal proof.
@@ -121,7 +121,10 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory):
         records = [dict(row) for row in c.execute('''SELECT d.* FROM desktop_dispatches d
             JOIN conversation_operations o ON o.job_id=d.job_id
             WHERE d.epoch=? AND d.job_id!=? AND o.provider_thread_id=?
-            AND d.method=? AND d.state IN ('sending','uncertain')
+            AND ((d.method=? AND d.state IN ('sending','uncertain'))
+              OR (d.method='thread/queue/add' AND d.state!='prepared'
+                  AND coalesce(d.reason_code,'')!='queue_withdrawn'
+                  AND (d.state!='acknowledged' OR d.provider_turn_id IS NULL)))
             ORDER BY d.created_at,d.operation_id LIMIT ?''',
             (job['epoch'], job['id'], thread, START, _MAX_PENDING + 1))]
     if not records:
@@ -130,7 +133,7 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory):
         raise _unknown()
 
     deadline = _clock() + _BUDGET
-    state = _snapshot(gateway, thread)
+    state = None if queue else _snapshot(gateway, thread)
     history_loaded = False
     reader = None
     try:
@@ -139,7 +142,14 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory):
                 raise _unknown()
             client_id = _client_message_id(record)
             turn_id = record.get('provider_turn_id')
-            if not turn_id:
+            if not turn_id and queue:
+                matched = queue.find_turn(client_id)
+                if not matched:
+                    raise _unknown()
+                turn_id = matched['id']
+            elif not turn_id:
+                if record['method'] == 'thread/queue/add':
+                    raise _unknown()
                 matched = _correlated_turn(state, client_id)
                 if matched is None and not history_loaded:
                     state = _load_history(gateway, thread, deadline)
@@ -153,9 +163,10 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory):
             except AIError:
                 raise _unknown() from None
             try:
-                with core.store.connect() as c:
-                    record = journal.mark_uncertain(c, epoch=job['epoch'], operation_id=record['operation_id'],
-                        claim_id=record['claim_id'], reason='unknown', provider_thread_id=thread, provider_turn_id=turn_id)
+                if record['state'] != 'acknowledged':
+                    with core.store.connect() as c:
+                        record = journal.mark_uncertain(c, epoch=job['epoch'], operation_id=record['operation_id'],
+                            claim_id=record['claim_id'], reason='unknown', provider_thread_id=thread, provider_turn_id=turn_id)
             except Exception:
                 raise _unknown() from None
 

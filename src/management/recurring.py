@@ -290,6 +290,9 @@ def _evaluate(core, c, p, instant=None):
     candidates, existing, issues = [], [], []
     for rule in _rules(core, c, p):
         anchor = core.store.get(c, rule['data']['anchor_id'])
+        from .academic_terms import visible
+        if not c.execute('SELECT 1 FROM entities WHERE id=? AND '+visible(c,'id'),(anchor['id'],)).fetchone():
+            continue
         base_issues = _rule_issue(core, c, rule, anchor, today.isoformat())
         issues.extend(dict(issue, rule_id=rule['id']) for issue in base_issues)
         blocked = bool(base_issues) or not _active(rule)

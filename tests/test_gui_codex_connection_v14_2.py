@@ -141,6 +141,18 @@ def test_connect_and_send_waits_for_verified_status_after_connect_command(draft)
     assert [item['name'] for item in bridge.commands] == ['connect_codex', 'send_message']
 
 
+def test_queue_connect_preserves_draft_until_user_selects_thread_permissions(draft):
+    dialog, bridge, controller = draft
+    dialog.start_job()
+    bridge.commands[0]['callback']({'result': {'ready': True, 'state': 'ready',
+        'transport': 'app_server_queue', 'queue_ready': True}})
+    assert [item['name'] for item in bridge.commands] == ['connect_codex']
+    assert '权限' in dialog.desktop_connection_note.text() and dialog.send.text() == '发送到 Codex'
+    dialog.send.click()
+    assert bridge.commands[-1]['payload']['text'] == 'Keep this draft'
+    assert bridge.commands[-1]['payload']['use_codex_session_permissions'] is True
+
+
 @pytest.mark.parametrize('change', ['edit', 'edit_back', 'attachment', 'cancel', 'close', 'epoch', 'timeout'])
 def test_changed_or_cancelled_draft_is_not_late_sent(draft, change):
     dialog, bridge, controller = draft

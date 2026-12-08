@@ -105,8 +105,10 @@ def register_tools(server,query,*,bound=False):
         same version/evidence/conflict checks as checkpoint_context. One invalid
         item rejects the WHOLE batch. Retry the identical batch after uncertainty;
         already-saved results/actions are not applied twice. Omit summary to keep
-        the previous one. Save concise source-linked facts, NOT copied raw text;
-        result={} acknowledges an analyzed unit with no new facts. Keep all actual
+        the previous one. Save structured source-linked facts/notes rather than
+        blindly pasting raw chunks. Preserve evidence and the findings needed
+        for the requested scope. result={} acknowledges an analyzed unit with no
+        new findings. Keep all actual
         facts, conflicts, visual findings and unsupported-content gaps. A save is
         never permission for business writes. Follow returned mode/next_action."""
         return query('checkpoint_context_batch',operation_id=operation_id,items=items,
@@ -172,8 +174,10 @@ look up only the specific material chunks needed. When true, for selected
 materials prefer read_material_batch, analyze EVERY text/image/gap, then save
 checkpoint_context_batch with the exact per-item tokens; repeat until all_steps_processed.
 Use read_context_batch for independent details/collections and preserve each cursor.
-Store concise facts with source locations, not copies of raw text; analyzed units
-with no new facts can have result={}. Never mark unread content as analyzed.
+Store source-linked facts and notes, not copies of raw chunks. When taking notes,
+retain the evidence needed to teach the selected scope; coverage of the source is
+not an instruction to reproduce each page in the final text. Analyzed units with
+no new findings can have result={}. Never mark unread content as analyzed.
 Read all pages of query_context(collection=facts,view=facts) to merge stored facts/notes.
 Empty acknowledgements are not content and need not be read back. Keep contradictory values and sources;
 do not let the last summary overwrite earlier evidence. Unsupported content

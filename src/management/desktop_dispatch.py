@@ -164,6 +164,10 @@ def claim(c, *, epoch, operation_id):
         record = _load(c, epoch, operation_id)
         if record['state'] != 'prepared':
             return None
+        if record['method'] == 'thread/queue/add':
+            active = c.execute('SELECT status,epoch FROM jobs WHERE id=?', (record['job_id'],)).fetchone()
+            if not active or active['status'] != 'running' or active['epoch'] != epoch:
+                raise _error('job_inactive', '此轮已经结束，未向 Codex 排队。')
         c.execute("""UPDATE desktop_dispatches SET state='sending',attempt=attempt+1,
             claim_id=?,reason_code=NULL,updated_at=? WHERE operation_id=? AND state='prepared'""",
             (new_id(), now(), operation_id))
@@ -194,6 +198,8 @@ def acknowledge(c, *, epoch, operation_id, claim_id, provider_thread_id=None, pr
     """Record a verified provider acknowledgement, including a late one."""
     with _transaction(c):
         record = _claimed(c, epoch, operation_id, claim_id)
+        if record['reason_code'] == 'queue_withdrawn':
+            return record
         if record['state'] not in {'sending', 'uncertain', 'acknowledged'}:
             raise _error('state_conflict', '当前状态不能接收派发回执。')
         thread, turn = _identities(record, provider_thread_id, provider_turn_id)
@@ -202,6 +208,16 @@ def acknowledge(c, *, epoch, operation_id, claim_id, provider_thread_id=None, pr
             (thread, turn, now(), operation_id))
         record = _load(c, epoch, operation_id)
     return record
+
+
+def withdrawn(c, *, epoch, operation_id, claim_id):
+    """A provider-confirmed deletion proves this queued item cannot run."""
+    with _transaction(c):
+        record = _claimed(c, epoch, operation_id, claim_id)
+        if record['method'] != 'thread/queue/add' or record['state'] == 'prepared' or record['provider_turn_id']:
+            raise _error('state_conflict', '此轮的回执与撤回结果不符。')
+        c.execute("""UPDATE desktop_dispatches SET state='acknowledged',reason_code='queue_withdrawn',
+                  updated_at=? WHERE operation_id=?""", (now(), operation_id))
 
 
 def mark_uncertain(c, *, epoch, operation_id, claim_id, reason='unknown',

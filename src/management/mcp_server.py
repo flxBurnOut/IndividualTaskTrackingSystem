@@ -36,7 +36,7 @@ INSTRUCTIONS = (
 )
 
 QueryName = Literal[
-    "conversation_targets",
+    "original_review", "academic_terms", "academic_preview", "entity_links", "conversation_targets",
     "codex_connection", "timetables", "timetable_week",
     "skills", "habits_overview", "dashboard",
     "recovery_summary",
@@ -49,7 +49,7 @@ QueryName = Literal[
     "learning_summary", "assessment_summary", "collection_summary", "project_summary", "coverage_gaps",
 ]
 CommandName = Literal[
-    "resume_context_operation",
+    "register_original", "create_academic_term", "assign_academic_term", "switch_academic_term", "undo_academic_switch", "mark_academic_cleanup", "resume_context_operation",
     "attach_conversation",
     "set_task_completion", "revise_plan",
     "delete_task", "restore_task",
@@ -330,18 +330,18 @@ def create_server(data_dir: str | Path, *, client: Any = None, client_profile: s
     @server.tool(annotations=READ, structured_output=True)
     def list_entities(type: str | None = None, parent_id: str | None = None, search: str | None = None,
                       status: str | None = None, archived: bool = False,
-                      limit: int = 100, offset: int = 0) -> dict[str, Any]:
+                      limit: int = 100, offset: int = 0, term_scope: str | None = None) -> dict[str, Any]:
         """Find current objects by type, parent, status or text, with bounded paging."""
         values = {"type": type, "parent_id": parent_id, "search": search, "status": status,
-                  "archived": archived, "limit": limit, "offset": offset}
+                  "archived": archived, "limit": limit, "offset": offset, "term_scope":term_scope}
         return query("list", **{k: v for k, v in values.items() if v is not None})
 
     @server.tool(annotations=READ, structured_output=True)
-    def get_entity(id: str) -> dict[str, Any]:
+    def get_entity(id: str, links_offset: int = 0, links_limit: int = 500, links_revision: int | None = None) -> dict[str, Any]:
         """Read an object, its version, children, relationships and bounded history.
         For a business-query-json/1 response, follow continuation and concatenate
         all json_fragment values before parsing the complete original view."""
-        return query("get", id=id)
+        return query("get", id=id, **({"links_offset":links_offset} if links_offset else {}), **({"links_limit":links_limit} if links_limit!=500 else {}), **({"links_revision":links_revision} if links_revision is not None else {}))
 
     @server.tool(annotations=READ, structured_output=True)
     def planning_context(date: str, mode: Literal["standard", "low_state", "no_precise_time", "rest"] = "standard") -> dict[str, Any]:

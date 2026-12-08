@@ -93,7 +93,7 @@ def observe(c, job, conversation_id, values, project_path):
 
 def previous(c, conversation_id, epoch):
     row = c.execute("""SELECT * FROM conversation_operations WHERE conversation_id=? AND epoch=?
-        ORDER BY CASE WHEN phase IN ('creating_thread','sending','waiting_model','reasoning','receiving','validating','provider_retry') THEN 0 ELSE 1 END,updated_at DESC,rowid DESC LIMIT 1""",(conversation_id,epoch)).fetchone()
+        ORDER BY CASE WHEN phase IN ('creating_thread','sending','desktop_queued','waiting_model','reasoning','receiving','validating','provider_retry') THEN 0 ELSE 1 END,updated_at DESC,rowid DESC LIMIT 1""",(conversation_id,epoch)).fetchone()
     if not row:return None
     return {k:row[k] for k in ('job_id','phase','provider_thread_id','provider_turn_id','error')}
 
@@ -165,7 +165,7 @@ def _native_turn_job(core, c, payload, conversation):
         WHERE epoch=? AND provider_thread_id=? AND provider_turn_id=?
         UNION SELECT job_id FROM desktop_dispatches
         WHERE epoch=? AND provider_thread_id=? AND provider_turn_id=?
-        AND method='thread-follower-start-turn'""", key + key + key).fetchall()
+        AND method IN ('thread-follower-start-turn','thread/queue/add')""", key + key + key).fetchall()
     if len(matches) > 1:
         raise BusinessError('conversation_binding_conflict', '此真实回合已有冲突的作业记录，未创建或猜测归属。')
     if not matches:
@@ -254,6 +254,14 @@ def handle(core, action, payload):
                     if original and original['id'] != active['id']:
                         raise BusinessError('conversation_binding_conflict', '请求编号与真实回合属于不同作业，未切换归属。')
                     value=json.loads(active['input'])
+                    if (value.get('desktop_delivery') == 'app_server_queue' or
+                            value.get('use_codex_session_permissions') is True and not value.get('desktop_delivery')):
+                        receipt = c.execute("""SELECT 1 FROM desktop_dispatches WHERE job_id=? AND epoch=?
+                            AND method='thread/queue/add' AND provider_thread_id=? AND provider_turn_id=?
+                            AND state='acknowledged'""", (active['id'], active['epoch'],
+                            payload.get('_native_provider_thread_id'), payload.get('_native_provider_turn_id'))).fetchone()
+                        if not receipt:
+                            raise BusinessError('conversation_busy', '正在核对这条排队消息的真实回合，请稍后用同一请求编号重试。')
                     if value.get('desktop_transport') == 'native_ipc_v1':
                         _require_native_turn(payload)
                         bound = c.execute('SELECT provider_turn_id,provider_generation FROM conversation_operations WHERE job_id=?',
@@ -404,6 +412,9 @@ def handle_native(core, action, payload):
         params['_native_provider_turn_id'] = turn
     if action in {'begin', 'submit'}:
         _require_native_turn(params)
+    if action == 'begin':
+        from .desktop_queue import confirm_callback
+        confirm_callback(core, binding['provider_thread_id'], params['_native_provider_turn_id'], binding['epoch'])
     if action in {'begin', 'submit', 'context'}:
         return handle(core, action, params)
     if action != 'query':

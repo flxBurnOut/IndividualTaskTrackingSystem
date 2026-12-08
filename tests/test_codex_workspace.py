@@ -24,6 +24,34 @@ def snapshots(data):
     return {str(path.relative_to(project(data))): path.read_bytes() for path in project(data).rglob("*") if path.is_file()}
 
 
+def test_portable_maintenance_preserves_other_servers_on_repeat(tmp_path):
+    from management.portable_install import activate, selected
+    import importlib.util
+    path=Path(__file__).resolve().parents[1]/'tools'/'prepare_codex_workspace.py'
+    spec=importlib.util.spec_from_file_location('portable_workspace_maintenance',path)
+    script=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    data=tmp_path/'data'
+    config=write_config(data,'[mcp_servers.another]\ncommand = "untouched"\n')
+    (data/'database.sqlite3').touch()
+    for n in ('1.3.9','1.4.0'):
+        app=tmp_path/'release'/('PersonalManagement-'+n)/'app'
+        app.mkdir(parents=True)
+        exe=app/'PersonalManagement.exe'
+        exe.touch()
+        exe.with_name('PersonalManagementService.exe').touch()
+        activate(tmp_path,exe)
+        assert selected(tmp_path)==exe
+        script.prepare(tmp_path)
+        first=config.read_bytes()
+        script.prepare(tmp_path)
+        assert config.read_bytes()==first
+        servers=tomllib.loads(config.read_text('utf-8'))['mcp_servers']
+        assert servers['another']=={'command':'untouched'}
+        assert Path(servers['personal_management']['command'])==exe.with_name('PersonalManagementService.exe')
+        assert servers['personal_management']['args']==['--mcp','--data-dir',str(data)]
+
+
 def test_fresh_data_creates_guidance_and_connection_without_business_database(tmp_path):
     data = tmp_path / "可移动数据 空间"
     result = workspace.prepare_workspace(data)

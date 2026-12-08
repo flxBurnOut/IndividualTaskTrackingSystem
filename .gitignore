@@ -5,6 +5,7 @@
 !/AGENTS.md
 !/pyproject.toml
 !/启动个人事务管理.vbs
+!/启动Codex连接模式.vbs
 !/src/
 !/tests/
 !/packaging/
@@ -34,10 +35,20 @@
 !/docs/发布说明_1.3.4.md
 !/docs/发布说明_1.3.5.md
 !/docs/发布说明_1.3.6.md
+!/docs/发布说明_1.3.7.md
+!/docs/发布说明_1.3.8.md
+!/docs/发布说明_1.3.9.md
+!/docs/发布说明_1.4.0.md
+!/docs/发布说明_1.4.1.md
+!/docs/发布说明_1.4.2.md
 
 # Required build inputs and reusable package verification.
 /packaging/*
 !/packaging/build.py
+!/packaging/build_provenance.py
+!/tools/
+/tools/*
+!/tools/prepare_codex_workspace.py
 !/packaging/entry.py
 !/packaging/personal_management.spec
 !/packaging/render_icon.py

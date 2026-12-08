@@ -43,8 +43,12 @@ def write_shortcut(path, executable, data_dir):
     try:
         path.parent.mkdir(parents=True,exist_ok=True)
         link=pythoncom.CoCreateInstance(shell.CLSID_ShellLink,None,pythoncom.CLSCTX_INPROC_SERVER,shell.IID_IShellLink)
-        link.SetPath(str(executable))
-        link.SetArguments(subprocess.list2cmdline(['--data-dir',str(data_dir)]))
+        from .portable_install import project_for
+        project=project_for(executable,data_dir)
+        target=Path(os.environ['SystemRoot'])/'System32'/'wscript.exe' if project else executable
+        arguments=subprocess.list2cmdline([str(project/'启动个人事务管理.vbs')] if project else ['--data-dir',str(data_dir)])
+        link.SetPath(str(target))
+        link.SetArguments(arguments)
         link.SetWorkingDirectory(str(executable.parent))
         link.SetDescription(APP_NAME+' · 打开已选择的数据空间')
         link.SetIconLocation(str(executable),0)
@@ -56,7 +60,7 @@ def write_shortcut(path, executable, data_dir):
         link.QueryInterface(pythoncom.IID_IPersistFile).Save(str(temporary),1)
         # A read-back validates actual shell data, including quoted Unicode paths.
         saved=read_shortcut(temporary)
-        if Path(saved['target']).resolve()!=executable or saved['app_id']!=APP_USER_MODEL_ID:
+        if Path(saved['target']).resolve()!=target.resolve() or saved['arguments']!=arguments or saved['app_id']!=APP_USER_MODEL_ID:
             raise OSError('快捷方式核对未通过，未覆盖已有入口。')
         os.replace(temporary,path);temporary=None
         return read_shortcut(path)
@@ -75,6 +79,8 @@ def install_shortcuts(data_dir, executable=None):
     desktop=Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Desktop))
     programs=Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Programs))
     destinations=[desktop/(APP_NAME+'.lnk'),programs/APP_NAME/(APP_NAME+'.lnk')]
+    from .portable_install import project_for, activate
+    project=project_for(executable,data_dir)
     items=[]
     for destination in destinations:
         if destination.exists() and read_shortcut(destination)['app_id']!=APP_USER_MODEL_ID:
@@ -82,4 +88,6 @@ def install_shortcuts(data_dir, executable=None):
         items.append(write_shortcut(destination,executable,data_dir))
     from .installation_state import remember_installed_data_dir
     remember_installed_data_dir(data_dir, executable)
+    if project:
+        activate(project,Path(executable))
     return {'shortcuts':items,'data_dir':str(Path(data_dir).resolve())}

@@ -22,6 +22,43 @@ def render_course(page,children,events=None,assessments=None):
     page.set_types(TYPES);page.render({'entity':course,'children':children,'task_states':{},'summary':{},'files':[],'course_info':{'events':events or [],'assessments':assessments or []}});return course
 
 
+def test_semester_dialog_prepares_closes_keeps_followup_and_reopens(app,tmp_path,monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+    from management.gui_academic import AcademicDialog
+    core=Core(tmp_path/'synthetic')
+    first=cmd(core,'create_academic_term',{'title':'Synthetic first'})['result']['term']['id']
+    state=core.query('academic_preview',course_ids=[])
+    cmd(core,'switch_academic_term',{'from_term_id':None,'target_term_id':first,'preview_revision':state['revision'],'course_ids':[]})
+    course=cmd(core,'create',{'type':'course','title':'Synthetic course','term_id':first})['result']['entity']
+    task=cmd(core,'create',{'type':'task','title':'Later grade','parent_id':course['id']})['result']['entity']
+    bridge=QueuedCoreBridge(core)
+    updates=[]
+    dialog=AcademicDialog(bridge,None,lambda:updates.append(True))
+    monkeypatch.setattr(QMessageBox,'question',lambda *_:QMessageBox.StandardButton.Yes)
+    try:
+        wait(app,lambda:bridge.pending==0)
+        dialog.title.setText('Synthetic next')
+        dialog.create()
+        wait(app,lambda:bridge.pending==0)
+        dialog.target.setCurrentText('Synthetic next')
+        wait(app,lambda:bridge.pending==0)
+        assert dialog.apply.isEnabled() and dialog.keep.count()==1
+        dialog.keep.item(0).setCheckState(Qt.CheckState.Checked)
+        dialog.apply.click()
+        wait(app,lambda:bridge.pending==0)
+        assert 'Synthetic next' in dialog.current.text()
+        assert core.query('get',id=course['id'])['entity']['status']=='done'
+        assert task['id'] in {e['id'] for e in core.query('task_pool')['items']}
+        dialog.undo.click()
+        wait(app,lambda:bridge.pending==0)
+        assert core.query('academic_terms')['current_id']==first
+        assert core.query('get',id=course['id'])['entity']['status']=='active'
+        assert len(updates)==3
+    finally:
+        dialog.close()
+
+
 def test_undated_existing_node_keeps_source_and_has_edit_not_preparation(app):
     bridge=ControlledBridge();edits=[];page=WorkspacePage(bridge,on_edit=edits.append,on_create=lambda *_:None)
     old=entity('milestone','old','First week preparation requirement',{'source_text':'Synthetic lecture page 1','notes':'An existing requirement; date unknown'},'course')
@@ -72,16 +109,16 @@ def test_note_cards_route_to_course_skill_without_writing_notes(app):
         next(b for b in page.findChildren(QPushButton) if b.text()=='请助手整理课件笔记').click()
         assert calls==[((course,),{'intent':'course_notes'})] and bridge.commands==[]
         page.discuss_note(note);bridge.deliver('get',{'entity':course})
-        assert calls[-1]==((course,),{'intent':'course_notes'})
+        assert calls[-1]==((course,),{'intent':'course_notes','note_id':'n'})
     finally:page.close()
 
 
 def test_note_reader_blocks_resource_fetch_and_does_not_introduce_rich_storage(app):
-    bridge=ControlledBridge();note=entity('note','n','Read only',{'content':'# Heading\n\n- retained item\n\n![remote](https://example.com/a.png)'})
+    bridge=ControlledBridge();note=entity('note','n','Read only',{'content':'1. **Heading**\n\n- retained item\n\n![remote](https://example.com/a.png)'})
     dialog=TaskDetailDialog(bridge,note,on_edit=lambda _:None)
     try:
         reader=dialog.findChild(NoteReader);assert reader
-        assert 'Heading' in reader.toPlainText() and 'retained item' in reader.toPlainText()
+        assert 'Heading' in reader.toPlainText() and 'retained item' in reader.toPlainText() and '**Heading**' not in reader.toPlainText()
         assert reader.loadResource(2,QUrl('https://example.com/a.png')) is None
         assert reader.loadResource(2,QUrl.fromLocalFile('C:/private.png')) is None
         assert bridge.commands==[] and set(note['data'])=={'content'}
@@ -139,6 +176,6 @@ def test_nested_note_discussion_follows_its_real_course_not_current_selection(ap
         page.discuss_note(note)
         bridge.deliver('get',{'entity':entity('task','task-owner','Own task',parent_id='real-course')},id='task-owner')
         bridge.deliver('get',{'entity':entity('course','real-course','Correct course')},id='real-course')
-        assert calls[0][0][0]['id']=='real-course' and calls[0][1]=={'intent':'course_notes'}
+        assert calls[0][0][0]['id']=='real-course' and calls[0][1]=={'intent':'course_notes','note_id':note['id']}
         assert bridge.commands==[]
     finally:page.close()

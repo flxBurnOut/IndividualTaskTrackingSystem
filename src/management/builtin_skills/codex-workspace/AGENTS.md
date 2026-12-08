@@ -15,7 +15,7 @@
 
 批量读取优先使用 `read_material_batch`，逐项分析返回的全部文字、图片和缺口，再用 `checkpoint_context_batch` 一次保存；每项保留 `step_key`、`delivery_token`、来源版本及原文位置。未确认项会优先重发，不能因传输成功就标为分析完成。单条接口用于精确回读或兼容，不用循环几十次单条调用代替批量接口。
 
-检查点保存提炼后的事实和必要备注，不复制整段原文充当分析；已分析且没有新增事实的项可以使用 `result={}`。汇总用 `query_context(collection="facts",view="facts")` 读完全部事实与备注，空确认不必回读；原始检查点仍可用 `view="results"` 读取。批次任一项失效会整批拒绝；丢失回执时按原内容重试，不能换来源版本冒充成功。省略摘要会保留上次摘要，传空字符串才明确清空。
+检查点保留有出处的事实和必要备注，不照抄原文块；已分析且没有新增事实的项可以使用 `result={}`。汇总用 `query_context(collection="facts",view="facts")` 读完全部事实与备注，空确认不必回读；原始检查点仍可用 `view="results"` 读取。批次任一项失效会整批拒绝；丢失回执时按原内容重试，不能换来源版本冒充成功。省略摘要会保留上次摘要，传空字符串才明确清空。
 
 多个记录详情或独立集合使用 `read_context_batch`，逐项处理其 `next_cursor`、`next_offset` 与版本；`next_request_index` 只表示请求列表中尚未返回的位置，不能把 `requests_complete` 当作资料全文已读。普通业务视图的大结果用 `read_business_page` 完整拼接，可设置 `byte_limit=65536` 减少往返；不要把业务分页位置与 JSON 片段位置混用。
 
@@ -42,6 +42,7 @@
 - 生成计划前读planning_context和daily_tasks，按需要补齐任务分页；参考当前习惯、固定安排、睡眠、恢复与容量。未知时间可按先后安排，不强猜钟点。明确生成后通过save_plan/create_plan落库，修改现有计划使用revise_plan，保留已反馈或已执行块。
 - 每项课程任务保留课程归属。标题使用已确认的Lecture/Tutorial/Quiz/PQ/OQ编号；日期、教学周不能当作课次。没有证据则写编号待确认。
 - 完成、未完成、出勤、观看、提交、掌握分别记录；未回复保持未知。快捷完成使用set_task_completion；计划复盘使用submit_daily_review；补欠用set_recovery_task/record_recovery_progress；明确更正补欠范围使用correct_recovery_scope，遵守数量历史保护。
+- 写课程笔记时使用当轮生效的课程笔记技能；这一页的工具权限与回执规则不属于笔记正文。
 - 新通知改日期、准备规则或范围时，读取相关规则和已生成待办再修改。警戒不等于自动准备，课表不等于每日任务；不要自行启用用户没要求的周期动作。
 
 ## 连接与资料位置

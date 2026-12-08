@@ -166,6 +166,30 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(result["report"]["asset_count"], 1)
         self.assertTrue(self.manager.verify_backup(backup)["valid"])
 
+    def test_large_backup_streams_to_selected_volume_and_restores_unregistered_originals(self):
+        a=self.manager.import_file(self.file('a',b'a'*6000))
+        b=self.manager.import_file(self.file('b',b'b'*6000))
+        db=self.db([a,b])
+        root=self.manager.root/'原文件'/'旧课程'
+        root.mkdir(parents=True)
+        (root/'原讲义.pdf').write_bytes(b'a'*6000)
+        (root/'待登记.pdf').write_bytes(b'unregistered')
+        conn=sqlite3.connect(db)
+        conn.execute('create table library_files(relative_path,sha256,size)')
+        conn.execute('insert into library_files values (?,?,?)',('旧课程/原讲义.pdf',a['sha256'],6000))
+        conn.commit();conn.close()
+        dest=self.base/'backup volume';dest.mkdir()
+        self.manager.staging_limit=4096
+        r=self.manager.create_backup(db,self.select_assets,app_lock=threading.RLock(),target_dir=dest)
+        self.assertEqual(Path(r['path']).parent,dest)
+        self.assertEqual(r['report']['unregistered_original_count'],1)
+        restored=self.base/'restored'
+        self.manager.restore_backup(r['path'],restored)
+        originals=restored/'原文件'/'旧课程'
+        self.assertEqual((originals/'待登记.pdf').read_bytes(),b'unregistered')
+        (originals/'原讲义.pdf').write_bytes(b'edited')
+        self.assertEqual((restored/'blobs'/a['sha256']).read_bytes(),b'a'*6000)
+
     def test_wal_snapshot_contains_committed_wal_rows(self):
         db = self.db()
         conn = sqlite3.connect(db)
@@ -178,6 +202,25 @@ class ResourceTests(unittest.TestCase):
         snap = sqlite3.connect(Path(result["path"]) / "database.sqlite3")
         self.addCleanup(snap.close)
         self.assertEqual(snap.execute("SELECT content FROM facts WHERE id='wal'").fetchone(), ("committed",))
+
+    def test_nested_original_paths_survive_backup_and_restore_on_windows(self):
+        import shutil
+        from management.resources import _native_path
+        original_tree=self.manager.root/'原文件'
+        restored=self.base/'restored-deep'
+        nested=Path(*['long-directory-'+'s'*28]*5)/'lecture.pdf'
+        try:
+            source=_native_path(original_tree)/nested
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b'%PDF-synthetic original')
+            database=self.db()
+            backup=self.manager.create_backup(database,self.select_assets,app_lock=threading.RLock())
+            self.manager.restore_backup(backup['path'],restored)
+            self.assertEqual((_native_path(restored/'原文件')/nested).read_bytes(),source.read_bytes())
+        finally:
+            for tree in (original_tree,restored):
+                if tree.exists():
+                    shutil.rmtree(_native_path(tree))
 
     def test_restore_verifies_before_destination_change_and_requires_reconciliation(self):
         item = self.manager.import_file(self.file())
@@ -261,7 +304,12 @@ class ResourceTests(unittest.TestCase):
         first = self.manager.create_backup(db, self.select_assets, app_lock=threading.RLock())
         with patch.object(self.manager, "_copy_verified", wraps=self.manager._copy_verified) as copy:
             second = self.manager.create_backup(db, self.select_assets, app_lock=threading.RLock())
-            copy.assert_not_called()
+            pooled = Path(first['path']).parent / '.objects' / item['sha256']
+            if pooled.exists():
+                copy.assert_not_called()
+            else:
+                self.assertEqual(copy.call_count,1)
+                self.assertEqual(Path(second['path'],'blobs',item['sha256']).read_bytes(),self.file().read_bytes())
         live = self.manager.root / item["path"]
         live.write_bytes(b"bad live data")
         self.assertTrue(self.manager.verify_backup(first["path"])["valid"])

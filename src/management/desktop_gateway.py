@@ -14,7 +14,7 @@ import tomllib
 import uuid
 
 from .codex_installation import activate_codex
-from .codex_ipc import (NativeDesktopIpc, IpcError, IpcDisconnected, IpcTimeout,
+from .codex_ipc import (NativeDesktopIpc, DesktopPipeMissing, IpcError, IpcDisconnected, IpcTimeout,
                         IpcIdentityError, IpcProtocolError)
 from .desktop_state import ThreadSnapshot
 
@@ -65,6 +65,8 @@ class DesktopGateway:
         self._needs_resubscribe = set()
         self._next_subscribe = {}
         self._last_version = None
+        self._queue_cache = None
+        self._probe_lock = threading.Lock()
 
     def _settings_enabled(self):
         value = self.core.query('settings')
@@ -95,8 +97,10 @@ class DesktopGateway:
             if path.stat().st_size > 2 * 1024 * 1024:
                 return False, False
             config = tomllib.loads(path.read_text('utf-8-sig'))['mcp_servers']['personal_management']
-            configured = (isinstance(config.get('command'), str) and bool(config['command'])
-                          and isinstance(config.get('args', []), list) and config.get('enabled', True) is True)
+            from .codex_workspace import mcp_config
+            expected = tomllib.loads(mcp_config(self.core.root))['mcp_servers']['personal_management']
+            configured = (config.get('enabled', True) is True
+                          and config.get('command') == expected['command'] and config.get('args') == expected['args'])
             return bool(configured and project_binding(workspace)), bool(configured)
         except (OSError, ValueError, KeyError, TypeError):
             return False, False
@@ -155,7 +159,32 @@ class DesktopGateway:
 
     def invalidate(self):
         """Discard local connection/state; a later observation may attach again."""
+        with self._condition:
+            self._queue_cache = None
         self._detach()
+
+    def _queue_status(self, installation, base, force):
+        from . import desktop_queue
+        from .codex_project import project_binding
+        workspace = (Path(self.core.root) / 'Codex事务助手').resolve()
+        binding = project_binding(workspace) if base['project_ready'] else None
+        key = (installation, str(workspace), (binding or {}).get('project_id'))
+        with self._probe_lock:
+            cache = self._queue_cache
+            if not force and cache and cache[0] == key and time.monotonic() < cache[1]:
+                return {**base, **cache[2]}
+            result = {'transport': desktop_queue.TRANSPORT, 'desktop_version': installation.version,
+                      'desktop_ready': False, 'queue_ready': False, 'ready': False}
+            try:
+                desktop_queue.probe(installation, workspace, binding)
+                result.update(state='ready', queue_ready=True, ready=True, code='',
+                    message='Codex 会话队列已就绪。消息会送到原对话，打开后由 Codex 处理。')
+            except Exception as exc:
+                code = getattr(exc, 'code', 'desktop_queue_probe_failed')
+                result.update(state='unsupported' if code == 'desktop_queue_unsupported' else 'error',
+                              code=code, message=getattr(exc, 'message', '无法核实 Codex 会话队列，请重新检查连接。'))
+            self._queue_cache = key, time.monotonic() + (30 if result['ready'] else 5), result
+            return {**base, **result}
 
     def status(self, force=False):
         checked = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -171,6 +200,10 @@ class DesktopGateway:
                 'desktop_version': self._last_version}
         if not enabled or self._closing:
             return {**base, 'state': 'disabled', 'ready': False, 'message': 'Codex 桌面连接未启用。', 'code': ''}
+        cache = self._queue_cache
+        if not force and cache and time.monotonic() < cache[1] and base['project_ready'] == bool(cache[0][2]):
+            return {**base, **cache[2]}
+        client = None
         try:
             client = self._attach(timeout=5)
             if force:
@@ -179,18 +212,27 @@ class DesktopGateway:
                 if reply.get('resultType') not in {'success', 'error'} or (
                         reply.get('resultType') == 'error' and reply.get('error') != 'no-client-found'):
                     raise IpcProtocolError('desktop_protocol_unsupported', '当前 Codex 桌面连接协议暂不兼容。')
-            return {**base, 'desktop_version': client.installation.version, 'desktop_pid': client.server_pid,
+            self._queue_cache = None
+            return {**base, 'transport': 'native_ipc_v1', 'desktop_version': client.installation.version, 'desktop_pid': client.server_pid,
                     'desktop_ready': True, 'state': 'ready' if project_ready else 'error', 'ready': project_ready,
                     'message': ('已连接，可以发送并在 Codex 中继续同一讨论。'
                                 if project_ready else 'Codex 已打开。点击“连接 Codex”准备当前数据空间后即可发送。'),
                     'code': '' if project_ready else 'codex_project_incomplete'}
         except Exception as exc:
+            installation = getattr(exc, 'installation', None) if isinstance(exc, (DesktopPipeMissing, IpcProtocolError)) else None
+            if client is not None and isinstance(exc, IpcProtocolError):
+                installation = client.installation
+            if installation:
+                if client is not None:
+                    self._detach(client, exc)
+                return self._queue_status(installation, base, force)
             if isinstance(exc, (IpcProtocolError, IpcIdentityError)):
                 state = 'unsupported'
             elif isinstance(exc, IpcDisconnected):
                 state = 'desktop_closed'
             else:
                 state = 'disconnected'
+            self._queue_cache = None
             self._detach(error=exc)
             return {**base, 'state': state, 'ready': False, 'desktop_ready': False,
                     'message': ('Codex 未打开或连接已关闭。打开当前 Codex 后会自动连接，也可点击“连接 Codex”。'
@@ -200,13 +242,27 @@ class DesktopGateway:
     def connect(self):
         """Explicit user action: normal activation only when no pipe is available."""
         status = self.status(force=True)
-        if status['state'] in {'disabled', 'unsupported'} or status.get('desktop_ready'):
+        if status.get('code') == 'desktop_queue_unsupported':
+            # Older desktops only expose their endpoint while open. Give normal
+            # activation a chance even when the installed CLI has no queue API.
+            activate_codex()
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and not self._stop.wait(.4):
+                try:
+                    self._attach(timeout=3)
+                except IpcDisconnected:
+                    continue
+                except IpcError:
+                    break
+                return self.status(force=True)
+            return status
+        if status['state'] in {'disabled', 'unsupported'} or status.get('desktop_ready') or status.get('transport') == 'app_server_queue':
             return status
         activate_codex()
         deadline = time.monotonic() + 15
         while not self._stop.is_set():
             status = self.status()
-            if status.get('desktop_ready') or status['state'] in {'disabled', 'unsupported'}:
+            if status.get('desktop_ready') or status.get('transport') == 'app_server_queue' or status['state'] in {'disabled', 'unsupported'}:
                 return status
             if time.monotonic() >= deadline:
                 return status
@@ -324,7 +380,8 @@ class DesktopGateway:
         while not self._stop.is_set():
             with self._condition:
                 enabled, client = self._enabled, self._client
-            if not enabled:
+            cache = self._queue_cache
+            if not enabled or (client is None and cache and time.monotonic() < cache[1]):
                 self._wake.wait(0.5)
                 self._wake.clear()
                 continue

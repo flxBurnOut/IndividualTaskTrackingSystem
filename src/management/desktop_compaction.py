@@ -154,7 +154,7 @@ def _advance(core, job, value, stage, progress, check):
 
 
 def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
-                  reader_factory, cancel, stop, clock, wait):
+                  reader_factory, cancel, stop, clock, wait, *, manual=False):
     """Prepare/claim once, then observe until completion, cancel, stop or timeout."""
     from .native_desktop import _record, _journal, _stored_turn, _interrupt, _uuid, ServiceDetached
 
@@ -165,14 +165,15 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
         if stop.is_set():
             raise ServiceDetached()
         if cancel.is_set():
-            if observed is not None and not _finished(observed):
+            if not manual and observed is not None and not _finished(observed):
                 try:
                     _interrupt(gateway, thread, observed['id'])
                 except Exception:
                     pass
             raise AIError('AI_CANCELLED', '本轮已取消，检查点仍保留。')
         if clock() >= deadline:
-            raise AIError('AI_COMPACTION_PENDING', '压缩完成状态尚未核实；检查点、读取额度和原任务已保留，未重复发送。')
+            raise AIError('AI_COMPACTION_PENDING', '请在 Codex 原对话运行 /compact 后继续，检查点已保留。'
+                          if manual else '压缩完成状态尚未核实；检查点、读取额度和原任务已保留，未重复发送。')
 
     check()
     if type(stage) is not int or stage < 0:
@@ -204,7 +205,8 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
         raise AIError('AI_COMPACTION_PENDING', '上一轮模型任务的标识尚未核实，未发起压缩或重置检查点。')
     baseline_id = _uuid(baseline['provider_turn_id'])
     intent = _journal(core, journal.prepare, epoch=job['epoch'], job_id=job['id'],
-        step='compact-stage-' + str(stage), method=METHOD, payload={'conversationId': thread})
+        step='compact-stage-' + str(stage), method='observe-compaction' if manual else METHOD,
+        payload={'conversationId': thread})
     if intent.get('provider_thread_id') not in (None, thread):
         raise AIError('AI_BINDING_CONFLICT', '压缩记录属于另一条讨论，未接管其他任务。')
     known_turn = intent.get('provider_turn_id')
@@ -236,7 +238,7 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
                     if prior is None or not _finished(_turn(prior)):
                         raise _HistoryIncomplete()
                     check()
-                    progress({'phase': 'compacting'})
+                    progress({'phase': 'desktop_compaction' if manual else 'compacting'})
                     claimed = _journal(core, journal.claim, epoch=job['epoch'], operation_id=intent['operation_id'])
                     if claimed is not None:
                         intent = claimed
@@ -245,6 +247,10 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
                                 operation_id=intent['operation_id'], claim_id=intent['claim_id'],
                                 evidence='transport_not_started')
                             check()
+                        if manual:
+                            # Wait for a real owner-authored compaction after the
+                            # verified baseline, including one done while offline.
+                            continue
                         try:
                             reply = gateway.request_owner(thread, METHOD, {'conversationId': thread}, version=1)
                             result = reply.get('result') if type(reply) is dict else None

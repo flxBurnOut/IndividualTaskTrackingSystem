@@ -203,10 +203,10 @@ def space(tmp_path, monkeypatch):
     return result
 
 
-def run(space, stage=0):
+def run(space, stage=0, *, manual=False):
     return compact.compact_stage(space.core, space.job, space.value, THREAD, stage,
         space.gateway, space.workspace, space.progress, space.readers,
-        space.cancel, space.stop, space.clock, space.clock.wait)
+        space.cancel, space.stop, space.clock, space.clock.wait, manual=manual)
 
 
 def context(space):
@@ -226,6 +226,17 @@ def recover_intent(space, state, *, turn_id=None):
         elif state == 'acknowledged':
             journal.acknowledge(c, **key, provider_thread_id=THREAD, provider_turn_id=turn_id)
     space.recovering = True
+
+
+def test_queue_compaction_observes_the_owner_without_dispatching_a_private_command(space):
+    def owner_compacts():
+        if any(event['phase'] == 'desktop_compaction' for event in space.progress.events):
+            space.recovering = True
+    space.clock.on_wait = owner_compacts
+    run(space, manual=True)
+    receipt = _record(space.core, space.job, 'compact-stage-0')
+    assert receipt['method'] == 'observe-compaction' and receipt['provider_turn_id'] == COMPACT
+    assert not space.gateway.calls and space.progress.resets == 1
 
 
 def test_completed_new_compaction_advances_once_after_durable_intent_and_exact_item(space):

@@ -17,7 +17,10 @@ from .ai_commands import CANDIDATE_COMMANDS
 from .storage import Store, encode, new_id, now
 
 
-COMMANDS = ["create_task_batch", "split_task", "attach_conversation", "correct_recovery_scope", "set_task_completion", "revise_plan", "delete_task", "restore_task", "apply_timetable", "set_recovery_task", "record_recovery_progress", "add_to_plan", "set_recurring_rule", "materialize_recurring", "add_source", "send_message", "submit_daily_review", "set_review_preferences", "attach_local_file", "create", "update", "move", "archive", "link", "unlink", "record_feedback", "create_plan",
+from . import academic_terms
+
+ACADEMIC_COMMANDS = ['create_academic_term','assign_academic_term','switch_academic_term','undo_academic_switch','mark_academic_cleanup']
+COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split_task", "attach_conversation", "correct_recovery_scope", "set_task_completion", "revise_plan", "delete_task", "restore_task", "apply_timetable", "set_recovery_task", "record_recovery_progress", "add_to_plan", "set_recurring_rule", "materialize_recurring", "add_source", "send_message", "submit_daily_review", "set_review_preferences", "attach_local_file", "create", "update", "move", "archive", "link", "unlink", "record_feedback", "create_plan",
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
             "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "restore_backup", "export_asset", "adopt_artifact"]
@@ -153,6 +156,15 @@ class Core:
             return {**result, **state}
 
     def _query(self, c, name, p):
+        if name == 'original_review':
+            from .original_review import scan
+            return scan(self,c)
+        if name == 'academic_terms':
+            return academic_terms.terms(c)
+        if name == 'academic_preview':
+            return academic_terms.preview(c,p)
+        if name == 'entity_links':
+            return self._links(c,p)
         if name == 'preview_task_batch':
             from .task_batches import preview
             return preview(self, c, p)
@@ -227,6 +239,10 @@ class Core:
                     raise BusinessError("limit", "类型筛选过多。")
                 clauses.append("type IN (" + ",".join("?" for _ in types) + ")")
                 args.extend(types)
+            if 'term_scope' in p or not types or {'course','timetable'}.intersection(types):
+                clause, values = academic_terms.scope_filter(c,p.get('term_scope'))
+                clauses.append(clause)
+                args.extend(values)
             if "parent_id" in p:
                 clauses.append("parent_id IS ?")
                 args.append(p["parent_id"])
@@ -258,6 +274,8 @@ class Core:
         if name == "get":
             from .presentation import Presenter
             entity = self.store.get(c,p["id"])
+            if entity['type'] in ('course','timetable'):
+                entity.update(academic_terms.describe(c,entity['id']))
             if p.get('include_path') is True:
                 entity.update(Presenter(self, c).location_path(entity))
             if p.get('display') and entity['type'] in {'task','event','milestone','assessment'}:
@@ -267,7 +285,10 @@ class Core:
                 entity['completion_state']=task_state(self,c,entity['id'])
             children = self._query(c, "list", {"parent_id": entity["id"], "limit": 100})
             history = [dict(r) for r in c.execute("SELECT seq,revision,action,request_id,created_at FROM changes WHERE entity_id=? ORDER BY seq DESC LIMIT 30", (p["id"],))]
-            return {"entity": entity, "children": children["items"], "children_total": children["total"], "links": [dict(r) for r in c.execute("SELECT l.*,a.title AS source_title,b.title AS target_title,CASE WHEN l.source_id=? THEN b.title ELSE a.title END AS other_title FROM links l JOIN entities a ON a.id=l.source_id JOIN entities b ON b.id=l.target_id WHERE l.source_id=? OR l.target_id=? LIMIT 500", (p["id"], p["id"], p["id"]))], "history": history}
+            links = self._links(c,{'id':entity['id'],'limit':p.get('links_limit',500),'offset':p.get('links_offset',0),
+                                  'links_revision':p.get('links_revision',self.store.meta(c,'revision'))})
+            return {'entity':entity,'children':children['items'],'children_total':children['total'],'history':history,
+                    'links':links['items'],'links_total':links['total'],'links_next_offset':links['next_offset'],'links_revision':links['links_revision']}
         if name == "changes":
             after = max(0, int(p.get("after", 0)))
             limit = max(1, min(500, int(p.get("limit", 100))))
@@ -349,7 +370,7 @@ class Core:
         # Library publication and path changes share a dedicated lock. Ordinary
         # business writes stay responsive, while a late materialize cannot
         # recreate a previous path during a refile operation.
-        if name in {'add_source', 'import_asset', 'refile_source'}:
+        if name in {'add_source', 'import_asset', 'refile_source', 'backup','register_original'}:
             with self.library_lock:
                 return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
         return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
@@ -373,7 +394,7 @@ class Core:
             raise BusinessError("request_limit", "请求过大，请将大内容存为资料附件。")
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
 
-        io_command = name in {"add_source", "import_asset", "refile_source", "backup", "restore_backup", "export_asset"}
+        io_command = name in {"register_original","add_source", "import_asset", "refile_source", "backup", "restore_backup", "export_asset"}
 
         def check(c, *, check_revision=True):
             state = self.store.state(c)
@@ -450,6 +471,13 @@ class Core:
         return self._file_receipt(name, receipt)
 
     def _prepare(self, name, p):
+        if name=='register_original':
+            from .original_review import prepare
+            return prepare(self,p)
+        if name == 'cancel_job':
+            from .desktop_queue import prepare_cancel
+            prepare_cancel(self, p['id'])
+            return None
         if name == 'connect_codex':
             if set(p) - {'_operation_id'}:
                 raise BusinessError('validation', '连接不接受额外业务参数。')
@@ -520,24 +548,20 @@ class Core:
             return {**data,'library_relative_path':published['relative_path'], 'library_subdir':published['subdir'],
                     'source_owner_id':p.get('owner_id'), '_library':published}
         if name == "backup":
-            def select_assets(c):
-                found = {}
-                for row in c.execute("SELECT data FROM entities WHERE type IN ('asset','artifact','bundle')"):
-                    d = json.loads(row[0])
-                    for item in [d, *d.get("entries", [])]:
-                        if item.get("sha256"):
-                            found[item["sha256"]] = item
-                for row in c.execute('''SELECT m.sha256,m.size FROM material_chunks m JOIN material_catalog a ON a.key=m.material_key
-                    WHERE a.sha256 IN (SELECT json_extract(data,'$.sha256') FROM entities WHERE type IN ('asset','artifact'))'''):
-                    found[row[0]]={'sha256':row[0],'size':row[1],'path':'blobs/'+row[0]}
-                return list(found.values())
+            from .backup_originals import select_assets
             from . import __version__
-            return self.resources.create_backup(self.store.path, select_assets, app_lock=self.store.lock, metadata={"app_version": __version__, "operation_id": p.get("_operation_id")})
+            backup = self.resources.create_backup(self.store.path, select_assets, app_lock=self.store.lock, target_dir=p.get('target_dir'), metadata={"app_version": __version__, "operation_id": p.get("_operation_id")})
+            if p.get('summary_only') is not True:
+                return backup
+            return {key: value for key, value in backup.items() if key not in ('manifest','report')} | {
+                'report': {key: value for key, value in backup['report'].items() if key != 'manifest'}}
         if name == "restore_backup":
             target = Path(p["target_dir"]).resolve()
             if target == self.root or self.root in target.parents:
                 raise BusinessError("validation", "恢复位置必须是当前数据空间之外的新目录。")
             result = self.resources.restore_backup(p["path"], target)
+            if p.get('summary_only') is True:
+                result['report'].pop('manifest', None)
             restored = Store(target, allow_pending_restore=True)
             with restored.connect() as c:
                 c.execute("BEGIN IMMEDIATE")
@@ -578,6 +602,11 @@ class Core:
         return None
 
     def _dispatch(self, c, name, p, rid, prepared=None):
+        if name=='register_original':
+            from .original_review import register
+            return register(self,c,p,rid,prepared)
+        if name in ACADEMIC_COMMANDS:
+            return academic_terms.command(self,c,name,p,rid)
         if name in {'create_task_batch', 'split_task'}:
             from .task_batches import apply
             return apply(self, c, p, rid, mode='split' if name == 'split_task' else 'create')
@@ -687,6 +716,14 @@ class Core:
             new = copy.deepcopy(old)
             new.update({k: v for k, v in patch.items() if k != "data"})
             new["data"].update(patch.get("data", {}))
+            if new['type'] in ('course','timetable'):
+                if 'term_id' in p:
+                    academic_terms.assign(c,new['id'],p['term_id'])
+                period = academic_terms.member(c,new['id'])
+                if period:
+                    new = academic_terms.course_fields(new,academic_terms.term(c,period))
+            if new['type']=='course' and old['status']!=new['status'] and academic_terms.describe(c,new['id']).get('course_closed'):
+                raise BusinessError('course_closed','请从学期管理撤销结课后再修改课程状态。')
             for f in self.types(c)[old['type']].get('fields', []):
                 if f.get('read_only') and new['data'].get(f['id']) != old['data'].get(f['id']):
                     raise BusinessError('read_only', '该字段所属模块未启用，原内容仍然保留。')
@@ -862,8 +899,8 @@ class Core:
             return {'job': self.create_job(c, 'create_artifact_job', value, rid)}
         if name in {"create_job", "create_artifact_job"}:
             if name == 'create_job' and p.get('kind') == 'ai':
-                internal={'source_owner_scope','analyze_materials','context_operation_id','context','scope_title','ai_config','previous_operation','execution_owner','conversation_id','conversation_scope','provider_thread_id','provider_project_path','provider_contract','history','local_images','source_versions','source_ids','plan_baseline'}
-                if internal & set(p.get('input') or {}):
+                internal={'source_owner_scope','analyze_materials','context_operation_id','context','scope_title','ai_config','previous_operation','execution_owner','conversation_id','conversation_scope','provider_thread_id','provider_project_path','provider_contract','history','local_images','source_versions','source_ids','plan_baseline','note_workflow'}
+                if (internal | {'desktop_transport', 'desktop_delivery'}) & set(p.get('input') or {}):
                     raise BusinessError('proposal_scope','会话与图片输入必须由正式讨论入口根据已保存资料建立。')
             return {"job": self.create_job(c, name, p, rid)}
         if name=='resume_context_operation':
@@ -873,6 +910,11 @@ class Core:
             job = self._job(c, p["id"])
             if job["status"] not in {"queued", "running", "awaiting_review"}:
                 raise BusinessError("job_state", "作业已结束，无法取消。")
+            if job['status'] == 'running':
+                from .desktop_queue import active_dispatch
+                queued = active_dispatch(c, job)
+                if queued and queued['reason_code'] != 'queue_withdrawn':
+                    raise BusinessError('desktop_stop_in_codex', 'Codex 正在接管此轮，请在原对话中停止。')
             c.execute("UPDATE jobs SET status='cancelled',generation=generation+1,updated_at=? WHERE id=?", (now(), p["id"]))
             event = self.cancel_events.get(p["id"])
             if event:
@@ -903,6 +945,7 @@ class Core:
                 actions=candidate.get('actions',[])
                 if len(actions)>30:raise BusinessError('limit','候选操作数量过多。')
             results = [];results_total=0
+            adopted_note_id = None
             for action in actions:
                 if action["command"] not in CANDIDATE_COMMANDS:
                     raise BusinessError("proposal_scope", "候选含有未授权的操作。")
@@ -912,13 +955,22 @@ class Core:
                     applied=apply_daily_plan(self,c,job,action,rid)
                 else:
                     applied=apply_source_action(self,c,job,action,rid)
+                if value.get('note_workflow') is not None and results_total == 0:
+                    entity = applied.get('entity') or {}
+                    if entity.get('type') == 'note':
+                        adopted_note_id = entity['id']
                 results_total+=1
                 if len(results)<30:
                     if len(encode(applied).encode('utf-8'))>8000:
                         entity=applied.get('entity') or {}
                         applied={'entity_ref':entity.get('id'),'version':entity.get('version')}
                     if len(encode(results+[applied]).encode('utf-8'))<16000:results.append(applied)
-            c.execute("UPDATE jobs SET status='applied',updated_at=? WHERE id=?", (now(), p["id"]))
+            if adopted_note_id and results_total == 1:
+                candidate['adopted_note_id'] = adopted_note_id
+                c.execute("UPDATE jobs SET status='applied',result=?,updated_at=? WHERE id=?",
+                          (encode(candidate), now(), p["id"]))
+            else:
+                c.execute("UPDATE jobs SET status='applied',updated_at=? WHERE id=?", (now(), p["id"]))
             mark_applied(self,c,job)
             return {"results": results, "results_total":results_total, "job_id": p["id"], "details_query":{"name":"changes","request_id":rid}}
         if name == "import_asset":
@@ -960,6 +1012,24 @@ class Core:
             return self.undo(c, p, rid)
         raise BusinessError("unknown_command", "此操作尚未注册。")
 
+    def _links(self, c, p):
+        identifier = p['id']
+        self.store.get(c,identifier)
+        limit, offset = p.get('limit',100), p.get('offset',0)
+        if type(limit)!=int or not 1<=limit<=500 or type(offset)!=int or offset<0:
+            raise BusinessError('validation','关联分页范围无效。')
+        revision = self.store.meta(c,'revision')
+        if p.get('links_revision',revision)!=revision:
+            raise BusinessError('revision_conflict','关联列表已更新，请从第一页重新读取。')
+        where = ' WHERE l.source_id=? OR l.target_id=?'
+        total = c.execute('SELECT count(*) FROM links l'+where,(identifier,identifier)).fetchone()[0]
+        rows = c.execute("""SELECT l.*,a.title AS source_title,b.title AS target_title,
+            CASE WHEN l.source_id=? THEN b.title ELSE a.title END AS other_title FROM links l
+            JOIN entities a ON a.id=l.source_id JOIN entities b ON b.id=l.target_id"""+where+
+            ' ORDER BY l.id LIMIT ? OFFSET ?',(identifier,identifier,identifier,limit,offset))
+        items = [dict(row) for row in rows]
+        return {'items':items,'total':total,'links_revision':revision,'next_offset':offset+len(items) if offset+len(items)<total else None}
+
     def _versioned(self, c, p):
         old = self.store.get(c, p['id'])
         self._ensure_mutable(c, old)
@@ -970,8 +1040,14 @@ class Core:
     def _create(self, c, p, rid):
         timestamp = now()
         entity = {'id': new_id(), 'type': p['type'], 'title': p['title'], 'parent_id': p.get('parent_id'), 'status': p.get('status', 'active'), 'archived': False, 'data': copy.deepcopy(p.get('data', {})), 'version': 1, 'created_at': timestamp, 'updated_at': timestamp}
+        term_id=None
+        if entity['type'] in ('course','timetable'):
+            term_id=academic_terms.resolve_new(c,entity['data'],p.get('term_id'),'term_id' in p)
+            if term_id:entity=academic_terms.course_fields(entity,academic_terms.term(c,term_id))
         self._validate(c, entity)
         c.execute('INSERT INTO entities VALUES (?,?,?,?,?,?,?,?,?,?)', (entity['id'], entity['type'], entity['title'], entity['parent_id'], entity['status'], 0, encode(entity['data']), 1, timestamp, timestamp))
+        if entity['type'] in ('course','timetable'):
+            academic_terms.assign(c,entity['id'],term_id)
         self.store.change(c, rid, 'create', after=entity)
         return entity
 
@@ -1123,7 +1199,8 @@ class Core:
         lo = dt.datetime.combine(target_date, dt.time(), zone)
         hi = lo + dt.timedelta(days=1)
         # Complete scan: paging candidate tasks must never omit hard constraints.
-        for row in c.execute("SELECT * FROM entities WHERE type='event' AND archived=0 AND status!='cancelled'"):
+        visibility = academic_terms.visible(c,'id') if day>=self.today(c) else '1'
+        for row in c.execute("SELECT * FROM entities WHERE type='event' AND archived=0 AND status!='cancelled' AND "+visibility):
             entity = self.store.entity(row)
             d = entity['data']
             if not d.get('hard', True):
@@ -1181,7 +1258,7 @@ class Core:
         from .task_views import rows_sql, ENTITY_COLUMNS
         from .presentation import Presenter, owner_sort_sql
         presenter=Presenter(self,c)
-        active_sql="SELECT * FROM ("+rows_sql("e.status NOT IN ('cancelled','draft')",day)+") e WHERE completion_state IS NULL OR completion_state!='done'"
+        active_sql="SELECT * FROM ("+rows_sql("e.status NOT IN ('cancelled','draft') AND "+academic_terms.visible(c,"e.id"),day)+") e WHERE completion_state IS NULL OR completion_state!='done'"
         total=c.execute('SELECT count(*) FROM ('+active_sql+')').fetchone()[0]
         # Today's dated candidates cannot disappear behind recently imported tasks.
         priority="CASE WHEN (nullif(json_extract(e.data,'$.scheduled_date'),'') IS NOT NULL AND json_extract(e.data,'$.scheduled_date')<=?) OR (nullif(json_extract(e.data,'$.due_date'),'') IS NOT NULL AND json_extract(e.data,'$.due_date')<=?) THEN 0 ELSE 1 END"

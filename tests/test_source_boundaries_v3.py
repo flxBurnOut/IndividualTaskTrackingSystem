@@ -284,11 +284,19 @@ def test_parser_budget_kills_child_tree_and_retains_registered_original(tmp_path
         def kill(self):
             killed.append(self.name)
             if self.name=='parent': process.dead=True
-    monkeypatch.setattr(sources.subprocess,'Popen',lambda *a,**kw:process)
+    import time
+    def fake_launch(*args,**kwargs):
+        # Unrelated process startup code can read the interpreter clock.
+        time.monotonic()
+        return process
+    from management import materials
+    subprocess_stub=SimpleNamespace(Popen=fake_launch,DEVNULL=materials.subprocess.DEVNULL,
+                                    CREATE_NO_WINDOW=getattr(materials.subprocess,'CREATE_NO_WINDOW',0))
+    monkeypatch.setattr(materials,'subprocess',subprocess_stub)
     import psutil
     monkeypatch.setattr(psutil,'Process',lambda pid:Member('parent'))
     times=iter([0,46] if budget=='time' else [0,0])
-    monkeypatch.setattr(sources.time,'monotonic',lambda:next(times))
+    monkeypatch.setattr(materials,'time',SimpleNamespace(monotonic=lambda:next(times),sleep=materials.time.sleep))
     result=cmd(core,'add_source',{'kind':'file','path':str(original)})
     assert result['extraction']['coverage']['extraction_status'] in {'pending','paused'}
     assert result['extraction']['coverage']['complete'] is False

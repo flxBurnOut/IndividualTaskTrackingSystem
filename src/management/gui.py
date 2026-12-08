@@ -636,8 +636,11 @@ class MainWindow(QMainWindow):
         kind='weekly_review' if self.review_page.tabs.currentIndex()==1 else 'daily_review'
         self.open_assistance(prompt=prompt, date=day, scope={'kind':kind,'date':day})
 
-    def workspace_assistance(self, entity, organize=False, intent=None):
+    def workspace_assistance(self, entity, organize=False, intent=None, note_id=None):
         scope={'kind':'course' if entity['type']=='course' else 'object','entity_id':entity['id']}
+        if note_id is not None:
+            self.open_assistance(context_entities=[entity],scope=scope,intent='course_notes',note_id=note_id)
+            return
         if not organize and intent != 'course_notes':
             self.open_assistance(context_entities=[entity],scope=scope)
             return
@@ -645,7 +648,7 @@ class MainWindow(QMainWindow):
                 "列出依据的资料和页码，已有相同信息不要重复创建；变更请更新原记录。评分权重不是成绩。"
                 "周次转日期必须有明确学期锚点；日期、时间和规则缺失时向我提问，不要猜。每条候选保留原文来源，先给我核对。")
         if intent == 'course_notes':
-            prompt = f"这是“{entity['title']}”的课件，请整理成可复习的课程笔记。说明来源和未读部分，先给我核对。"
+            prompt = f"请按课程笔记规范整理“{entity['title']}”本轮选定的课件，先给我看笔记草稿。"
         def loaded(result):
             if result.get('total',0)>12:
                 self.open_assistance(prompt=prompt+' 当前资料较多，请先选择这次需要整理的附件。',context_entities=[entity],scope=scope,source_ids=[],intent=intent)
@@ -657,10 +660,10 @@ class MainWindow(QMainWindow):
             self.open_assistance(prompt=prompt,context_entities=[entity],scope=scope,source_ids=identifiers,auto_send=True,intent=intent)
         self.bridge.query('sources',loaded,self.show_error,owner_id=entity['id'],limit=13)
 
-    def open_assistance(self, prompt='', date=None, context_entities=None, intent=None, scope=None, source_ids=None, auto_send=False):
+    def open_assistance(self, prompt='', date=None, context_entities=None, intent=None, scope=None, source_ids=None, auto_send=False, note_id=None):
         dialog=AssistanceDialog(self.bridge,self,prompt=prompt,on_saved=self.saved,
             context_entities=context_entities or [],scope=scope or {'kind':'general'},
-            business_date=date,source_ids=source_ids,auto_send=auto_send,intent=intent,
+            business_date=date,source_ids=source_ids,auto_send=auto_send,intent=intent,note_id=note_id,
             on_open_settings=lambda:self.open_settings(page='Codex 协助'))
         dialog.exec()
 

@@ -101,6 +101,9 @@ def object_workspace(core,c,p):
     from .presentation import Presenter
     presenter=Presenter(core,c)
     entity=presenter.entity(core.store.get(c,p['id']))
+    if entity['type'] in ('course','timetable'):
+        from .academic_terms import describe
+        entity.update(describe(c,entity['id']))
     offset=max(0,int(p.get('offset',0)))
     limit=max(1,min(100,int(p.get('limit',50))))
     separate=bool(p.get('separate_tasks',False))
@@ -124,6 +127,7 @@ def object_workspace(core,c,p):
     files=[]
     for row in rows[:files_limit]:
         e=core.store.entity(row)
+        e['cleanup_marked']=bool(c.execute('SELECT 1 FROM academic_cleanup WHERE entity_id=?',(e['id'],)).fetchone())
         e['reference_only']=e['type']=='file_reference'
         e['exists']=(Path(e['data'].get('local_path','')).is_file() if e['reference_only'] else
           True if e['type']=='bundle' else (core.root/'blobs'/e['data'].get('sha256','missing')).is_file())

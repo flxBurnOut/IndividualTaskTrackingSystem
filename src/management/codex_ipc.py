@@ -45,6 +45,10 @@ class IpcDisconnected(IpcError):
     pass
 
 
+class DesktopPipeMissing(IpcDisconnected):
+    """No listener at the legacy address; no peer has received a request."""
+
+
 class IpcTimeout(IpcError):
     pass
 
@@ -164,6 +168,8 @@ class _WindowsNamedPipe:
             if handle != wintypes.HANDLE(-1).value:
                 return cls(kernel, handle)
             error = ctypes.get_last_error()
+            if error == 2:
+                raise DesktopPipeMissing('ipc_disconnected', '未找到旧版 Codex 桌面接口。')
             if error != 231:  # ERROR_PIPE_BUSY
                 raise _win_failure(error, '打开')
             remaining = _remaining(deadline)
@@ -348,7 +354,11 @@ class NativeDesktopIpc:
             raise IpcIdentityError('ipc_installation_changed', 'Codex 安装已变化，请重新读取当前客户端。')
         if not _remaining(deadline):
             raise IpcTimeout('ipc_connect_timeout', '读取 Codex 注册信息后连接已超时。')
-        transport = _WindowsNamedPipe.open(_remaining(deadline))
+        try:
+            transport = _WindowsNamedPipe.open(_remaining(deadline))
+        except DesktopPipeMissing as exc:
+            exc.installation = current
+            raise
         client = None
         try:
             identity = transport.server_identity()
@@ -364,7 +374,9 @@ class NativeDesktopIpc:
                 raise IpcProtocolError('ipc_initialize_failed', 'Codex 未分配有效的独立连接身份。')
             client._client_id = assigned
             return client
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, IpcProtocolError) and client is not None:
+                exc.installation = current
             if client is not None:
                 client.close()
             else:

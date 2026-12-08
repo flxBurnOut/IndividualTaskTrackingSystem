@@ -19,7 +19,7 @@ from .storage import encode
 
 
 PageQuery = Literal[
-    'get','receipt','list','source_content','task_pool','actual_feedback','preview_task_batch',
+    'original_review','academic_terms','academic_preview','entity_links','get','receipt','list','source_content','task_pool','actual_feedback','preview_task_batch',
     'conversation_targets','codex_connection','timetables','timetable_week','skills','habits_overview','dashboard',
     'recovery_summary','daily_tasks','recurring_rules','preview_recurring','codex_models','sources','conversation',
     'library_folder','library_destinations','daily_review','weekly_review','review_preferences','object_workspace',

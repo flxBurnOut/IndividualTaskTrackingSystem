@@ -64,6 +64,105 @@ class Gateway:
         return {'resultType': 'success', 'result': {'result': {'turn': {'id': TURN}}}}
 
 
+class DesktopQueue:
+    def __init__(self):
+        self.sent = []
+        self.match = self.on_send = None
+        self.removed = False
+        self.opens = 0
+
+    def __enter__(self): return self
+    def __exit__(self, *exc): pass
+    def open_thread(self): self.opens += 1
+
+    def enqueue(self, client_id, content):
+        self.sent.append((client_id, content))
+        if self.on_send:
+            self.on_send()
+
+    def find_turn(self, client_id, reader=None):
+        return self.match if self.sent and client_id == self.sent[0][0] else None
+
+    def withdraw(self, client_id):
+        self.removed = bool(self.sent and client_id == self.sent[0][0] and not self.match)
+        return self.removed
+
+
+def queue_connection(setup, monkeypatch, *, consent=True):
+    core, job, progress, gateway, seeds, run, value = setup
+    queue = DesktopQueue()
+    monkeypatch.setattr(native.desktop_queue, 'QueueSession', lambda *args, **opts: queue)
+    gateway.status = lambda **opts: {'ready': True, 'transport': native.desktop_queue.TRANSPORT}
+    gateway.owner = lambda *a, **kw: pytest.fail('Queue must not claim ownership')
+    if consent:
+        value['use_codex_session_permissions'] = True
+    return queue
+
+
+def test_public_queue_binds_only_its_receipt_and_never_resends_after_disconnect(setup, monkeypatch):
+    from management.schemas import BusinessError
+    core, job, progress, gateway, seeds, run, value = setup
+    queue = queue_connection(setup, monkeypatch)
+    def disconnect():
+        with pytest.raises(BusinessError, match='核对'):
+            session_coordinator.handle_native(core, 'begin', {'provider_thread_id': THREAD,
+                'provider_turn_id': str(uuid.uuid4()), 'text': value['prompt'], 'request_id': 'other-user-turn'})
+        progress.stop.set()
+        raise ConnectionError('lost acknowledgement')
+    queue.on_send = disconnect
+    with pytest.raises(native.ServiceDetached):
+        run()
+    assert native._record(core, job, 'model-stage-0')['state'] == 'uncertain'
+    queue.match = {'id': TURN}
+    progress.stop.clear()
+    original = Reader.request
+    def read(reader, method, params):
+        submit(core, job)
+        return original(reader, method, params)
+    monkeypatch.setattr(Reader, 'request', read)
+    result = run()
+    assert result['provider']['transport'] == 'app_server_queue'
+    assert result['provider']['turn_id'] == TURN and result['_candidate_validated']
+    assert len(queue.sent) == len(seeds) == 1 and not gateway.calls
+
+
+def test_public_queue_never_inherits_permissions_without_explicit_input(setup, monkeypatch):
+    _, _, _, _, seeds, run, _ = setup
+    queue = queue_connection(setup, monkeypatch, consent=False)
+    with pytest.raises(AIError) as error:
+        run()
+    assert error.value.code == 'AI_DESKTOP_PERMISSIONS'
+    assert not seeds and not queue.sent
+
+
+def test_unconsumed_queue_is_withdrawn_at_timeout_and_cannot_be_replayed(setup, monkeypatch):
+    core, job, progress, gateway, seeds, run, value = setup
+    queue = queue_connection(setup, monkeypatch)
+    with pytest.raises(AIError) as error:
+        run()
+    assert error.value.code == 'AI_DESKTOP_QUEUE_TIMEOUT'
+    assert queue.removed and native._record(core, job, 'model-stage-0')['reason_code'] == 'queue_withdrawn'
+    with pytest.raises(AIError, match='已撤回'):
+        run()
+    assert len(queue.sent) == 1
+
+
+def test_cancel_only_marks_local_queue_job_after_confirmed_withdrawal(setup, monkeypatch):
+    from management.schemas import BusinessError
+    core, job, progress, gateway, seeds, run, value = setup
+    queue = queue_connection(setup, monkeypatch)
+    queue.on_send = progress.stop.set
+    with pytest.raises(native.ServiceDetached):
+        run()
+    queue.match = {'id': TURN}
+    with pytest.raises(BusinessError, match='原对话'):
+        command(core, 'cancel_job', {'id': job['id']})
+    assert core.query('job', id=job['id'])['job']['status'] == 'running'
+    queue.match = None
+    command(core, 'cancel_job', {'id': job['id']})
+    assert queue.removed and core.query('job', id=job['id'])['job']['status'] == 'cancelled'
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     core = Core(tmp_path / 'data')

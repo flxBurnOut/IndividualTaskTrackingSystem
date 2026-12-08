@@ -635,7 +635,7 @@ class TimetableManageDialog(QDialog):
             chosen = (self.entity or {}).get('id') or self.requested_id
             if chosen and self.selector.findData(chosen) >= 0: self.selector.setCurrentIndex(self.selector.findData(chosen))
             self.selector.blockSignals(False); self.table_offset = result.get('next_offset'); self.more_tables.setVisible(self.table_offset is not None)
-        self.bridge.query('timetables', loaded, self.error, limit=50, offset=self.table_offset or 0)
+        self.bridge.query('timetables', loaded, self.error, term_scope='all', limit=50, offset=self.table_offset or 0)
 
     def discard_confirmed(self):
         return not self.dirty or QMessageBox.question(self, '尚未保存', '课表信息尚未保存，放弃这次修改？', QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Discard
@@ -908,7 +908,7 @@ class TimetableRowDialog(QDialog):
 
     def pick_owner(self):
         from .gui_forms import EntityPicker
-        dialog = EntityPicker(self.bridge, self, allowed_types=['course'])
+        dialog = EntityPicker(self.bridge, self, allowed_types=['course'],term_scope=self.timetable.get('academic_term_id') or 'current')
         def chosen():
             if dialog.selected:
                 self.owner_id = dialog.selected['id']; self.owner_button.setText(dialog.selected['title']); self.dirty = True

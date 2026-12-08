@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 from workflow import ROOT, SuiteBusy, TestRun, digest, runtime_directory, write_json
 from management import __version__
+from build_provenance import current_inputs, archive_checks
 
 PROFILES = ('focused', 'full', 'gui', 'package', 'upgrade', 'tray', 'installer')
 
@@ -111,11 +112,12 @@ def run_checked(args, run):
     started = time.monotonic()
     folder = run.folder
     try:
+        inputs = current_inputs(ROOT, __version__)
         signature = fingerprint(args.profile, args.paths, getattr(args, 'from_version', '1.0.2'))
         latest = run.folder / 'latest.json'
         if latest.is_file() and not args.force:
             old = json.loads(latest.read_text('utf-8'))
-            if old.get('passed') and old.get('fingerprint') == signature:
+            if old.get('passed') and old.get('fingerprint') == signature and old.get('inputs_sha256') == inputs:
                 print(json.dumps({'status': 'reused', 'tested_at': old['tested_at'],
                       'profile': args.profile, 'counts': old.get('counts'), 'report': str(latest)}, ensure_ascii=False))
                 return 0
@@ -146,7 +148,7 @@ def run_checked(args, run):
                     break
         summary = {'profile': args.profile, 'version': __version__,
                    'upgrade_from': args.from_version if args.profile == 'upgrade' else None, 'passed': all(code == 0 for code in results),
-                   'fingerprint': signature, 'tested_at': dt.datetime.now(dt.timezone.utc).isoformat(),
+                   'inputs_sha256':inputs, 'fingerprint': signature, 'tested_at': dt.datetime.now(dt.timezone.utc).isoformat(),
                    'seconds': round(time.monotonic() - started, 2), 'counts': test_counts(run.folder),
                    'exit_codes': results, 'work_retained': args.keep_work}
     except BaseException as error:
@@ -161,6 +163,7 @@ def run_checked(args, run):
     except Exception as error:
         summary.update(passed=False, cleanup_error=str(error), processes_reclaimed=False)
     write_json(folder / 'latest.json', summary)
+    archive_checks(ROOT, ROOT/'release'/('PersonalManagement-'+__version__), __version__, args.profile)
     log_path = folder / 'latest.log'
     if log_path.is_file() and log_path.stat().st_size > 2 * 1024 * 1024:
         with log_path.open('rb') as stream:

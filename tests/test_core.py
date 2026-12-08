@@ -38,6 +38,84 @@ class CoreTests(unittest.TestCase):
     def feedback(self, target, dimensions, **kwargs):
         return self.cmd("record_feedback", {"target_id": target["id"], "business_date": "2030-01-09", "dimensions": dimensions, "source_text": "Synthetic explicit response", **kwargs})["result"]["entity"]
 
+    def test_academic_switch_history_followup_and_undo(self):
+        first=self.cmd('create_academic_term',{'title':'2030 S1'})['result']['term']['id']
+        next_term=self.cmd('create_academic_term',{'title':'2030 S2'})['result']['term']['id']
+        def switch(source,target,selected,keep):
+            state=self.core.query('academic_preview',from_term_id=source,course_ids=selected)
+            return self.cmd('switch_academic_term',{'preview_revision':state['revision'],'from_term_id':source,'target_term_id':target,
+                            'course_ids':selected,'keep_ids':keep},state=state)
+        switch(None,first,[],[])
+        department=self.create('domain','Study')
+        a=self.create('course','Graphics',term_id=first,parent_id=department['id'])
+        b=self.create('course','Graphics',term_id=next_term,parent_id=department['id'])
+        p=self.create('project','Research')
+        hidden=self.create('task','Old work',parent_id=a['id'])
+        keep=self.create('task','Pending mark',parent_id=a['id'])
+        ongoing=self.create('task','Long project',parent_id=p['id'])
+        self.assertEqual([e['id'] for e in self.core.query('list',type='course')['items']],[a['id']])
+        self.assertEqual([e['id'] for e in self.core.query('list',type='course',parent_id=department['id'])['items']],[a['id']])
+        file=self.root/'course.pdf'
+        file.write_bytes(b'synthetic lecture')
+        asset=self.cmd('import_asset',{'path':str(file),'owner_id':a['id']})['result']['entity']
+        self.cmd('link',{'source_id':p['id'],'target_id':asset['id'],'kind':'uses'})
+        preview=self.core.query('academic_preview',from_term_id=first,course_ids=[a['id']])
+        self.assertEqual((preview['asset_count'],preview['shared_asset_count'],preview['total']),(1,1,2))
+        self.assert_command_error('academic_followup','switch_academic_term',{'preview_revision':preview['revision'],'from_term_id':first,
+             'target_term_id':next_term,'course_ids':[a['id']],'keep_ids':[ongoing['id']]})
+        receipt=switch(first,next_term,[a['id']],[keep['id']])
+        self.assertEqual([e['id'] for e in self.core.query('list',type='course')['items']],[b['id']])
+        self.assertEqual(self.core.query('list',type='course',term_scope='history')['items'][0]['status'],'done')
+        task_ids={t['id'] for t in self.core.query('task_pool')['items']}
+        self.assertNotIn(hidden['id'],task_ids)
+        self.assertTrue({keep['id'],ongoing['id']}<=task_ids)
+        self.assertEqual(self.core.query('get',id=hidden['id'])['entity']['status'],'active')
+        after=self.create('note','New term lecture notes',parent_id=b['id'])
+        mark=self.create('assessment','Late grade',parent_id=a['id'])
+        self.cmd('undo_academic_switch',{'switch_id':receipt['request_id']})
+        self.assertEqual(self.core.query('academic_terms')['current_id'],first)
+        self.assertEqual(self.core.query('get',id=a['id'])['entity']['status'],'active')
+        for e in (asset,after,mark):self.assertEqual(self.core.query('get',id=e['id'])['entity']['id'],e['id'])
+
+    def test_sqlite_wal_patch_boundaries(self):
+        import sqlite3
+        from unittest.mock import patch
+        from management.storage import Store
+        for minor, last_rejected, first_accepted in ((44, 5, 6), (50, 6, 7), (51, 2, 3)):
+            with self.subTest(minor=minor):
+                with patch.object(sqlite3, 'sqlite_version_info', (3, minor, last_rejected)):
+                    with self.assertRaises(BusinessError) as failure:
+                        Store(self.root / f'unsupported-{minor}')
+                    self.assertEqual(failure.exception.code, 'sqlite_version')
+                with patch.object(sqlite3, 'sqlite_version_info', (3, minor, first_accepted)):
+                    with Store(self.root / f'supported-{minor}').connect() as connection:
+                        self.assertEqual(connection.execute('PRAGMA quick_check').fetchone()[0], 'ok')
+
+    def test_academic_legacy_membership_and_large_link_pages(self):
+        a=self.create('course','Legacy course',data={'term':'S1','semester_start':'2030-01-07','semester_end':'2030-05-01'})
+        t=self.create('timetable','Legacy table',data={'semester_start':'2030-01-07','semester_end':'2030-05-01'})
+        unknown=self.create('course','Unknown')
+        with self.core.store.connect() as c:
+            c.execute("DELETE FROM meta WHERE key='academic_initialized'")
+        core=Core(self.core.root)
+        cur=core.query('academic_terms')['current_id']
+        self.assertEqual(core.query('get',id=t['id'])['entity']['academic_term_id'],cur)
+        self.assertEqual(core.query('list',type='course',term_scope='unassigned')['items'][0]['id'],unknown['id'])
+        with core.store.connect() as c:
+            c.execute('BEGIN')
+            for i in range(1183):
+                child=core._create(c,{'type':'note','title':f'Link {i}'},'synthetic')
+                c.execute("INSERT INTO links VALUES (?,?,?,'uses','2030-01-01')",(f'L{i:04}',a['id'],child['id']))
+            c.commit()
+        detail=core.query('get',id=a['id'])
+        self.assertEqual((detail['links_total'],detail['links_next_offset']),(1183,500))
+        rows=list(detail['links'])
+        offset=detail['links_next_offset']
+        while offset is not None:
+            page=core.query('entity_links',id=a['id'],limit=500,offset=offset,links_revision=detail['links_revision'])
+            rows.extend(page['items']);offset=page['next_offset']
+        self.assertEqual(len({r['id'] for r in rows}),1183)
+
     def test_business_space_starts_empty_without_user_records(self):
         state = self.core.query("state")
         self.assertEqual(state["counts"], {})
@@ -243,6 +321,10 @@ class CoreTests(unittest.TestCase):
         asset = self.cmd("import_asset", {"path": str(source), "source_text": "Synthetic fixture"})["result"]["entity"]
         self.cmd("create_artifact_job", {"kind": "markdown", "relative_path": "report.md", "content": "Synthetic"})
         backup = self.cmd("backup", {})["result"]
+        self.assertIn('manifest', backup)
+        summary = self.cmd('backup', {'summary_only':True})['result']
+        self.assertNotIn('manifest', summary)
+        self.assertTrue(summary['report']['valid'])
         target = self.root / "restored"
         self.cmd("restore_backup", {"path": backup["path"], "target_dir": str(target)})
         restored = Core(target)
