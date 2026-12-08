@@ -79,7 +79,8 @@ def extract(core,metadata,name,directory,*,layout_mode=None):
 
 def _legacy_extract(core,metadata,name,directory,*,layout_mode=None):
     root=Path(directory)
-    (root/'input.json').write_text(json.dumps({'source_path':str(core.resources._blob(metadata['sha256'])),'original_name':name,'layout_mode':layout_mode}),encoding='utf-8')
+    (root/'input.json').write_text(json.dumps({'source_path':str(core.resources._blob(metadata['sha256'])),
+        'expected_sha256':metadata['sha256'],'original_name':name,'layout_mode':layout_mode}),encoding='utf-8')
     args=[sys.executable]
     if getattr(sys,'frozen',False):
         sibling=Path(sys.executable).with_name('PersonalManagementService.exe')
@@ -158,7 +159,8 @@ def prepare(core,p):
             name='网页快照.html' if fetched['media_type']=='text/html' else '网页快照.txt'
             source=root/name;source.write_bytes(fetched['bytes'])
         else:raise BusinessError('source_input','请选择文件，或粘贴正文、截图与网页链接。')
-        metadata=core.resources.import_file(source,max_bytes=MAX_FILE)
+        metadata=core.resources.import_file(source,max_bytes=MAX_FILE,original=True)
+        new_blob = metadata.pop('_new_original_blob', None)
         if kind=='web':
             identity='web:'+str(source_url).split('#',1)[0]
         elif not p.get('path'):
@@ -176,7 +178,7 @@ def prepare(core,p):
                 from .library import materialize, ensure_same_destination
                 ensure_same_destination(core,c,existing,p.get('library_subdir'))
                 materialize(core,existing)
-                return {'existing_id':existing['id'],'data':existing['data'],'title':existing['title']}
+                return {'existing_id':existing['id'],'data':existing['data'],'title':existing['title'],'_new_original_blob':new_blob}
         try:
             extraction,derived=extract(core,metadata,name,root,layout_mode='timetable' if owner and owner['type']=='timetable' else None)
         except (ResourceError,BusinessError,OSError) as error:
@@ -185,8 +187,9 @@ def prepare(core,p):
         from .library import prepare as prepare_original
         published=prepare_original(core,data,name,p.get('owner_id'),library_subdir=p.get('library_subdir'))
         data['library_relative_path']=published['relative_path']
+        data['path']='原文件/'+published['relative_path']
         data['library_subdir']=published['subdir']
-        return {'data':data,'library':published,'title':p.get('title') or (source_url[:300] if kind=='web' else name)}
+        return {'data':data,'library':published,'_new_original_blob':new_blob,'title':p.get('title') or (source_url[:300] if kind=='web' else name)}
 
 
 def add(core,c,p,rid,prepared):
@@ -226,11 +229,18 @@ def list_sources(core,c,p):
 
 
 def content(core,p):
-    with core.store.connect() as c:entity=core.store.get(c,p['id'])
+    from .original_storage import require_entity
+    with core.store.connect() as c:
+        entity=core.store.get(c,p['id'])
+        require_entity(core,c,p['id'])
     extraction=entity['data'].get('extraction') or {'status':'unsupported','coverage':{'complete':False},'warnings':['这份旧记录没有可读取快照。请先保存到软件。']}
     key=extraction.get('material_key')
     if key:
-        from .materials import extraction_summary
+        from .materials import extraction_summary, extract_batch
+        with core.store.connect() as c:
+            pending = c.execute('SELECT status,chunks FROM material_catalog WHERE key=?',(key,)).fetchone()
+        if pending and pending['status']=='pending' and not pending['chunks']:
+            extract_batch(core,key)
         extraction=extraction_summary(core,key)
         offset=max(0,int(p.get('offset',0)));limit=max(1,min(24000,int(p.get('limit',12000))))
         parts=[];position=0;length=0;has_more=False

@@ -140,6 +140,7 @@ def initialize(c):
         entity_id TEXT PRIMARY KEY REFERENCES entities(id), sha256 TEXT NOT NULL,
         relative_path TEXT NOT NULL COLLATE NOCASE, size INTEGER, mtime_ns INTEGER);
         CREATE INDEX IF NOT EXISTS library_path ON library_files(relative_path);
+        CREATE INDEX IF NOT EXISTS library_sha256 ON library_files(sha256);
     ''')
 
 
@@ -213,6 +214,8 @@ def _publish(core,data,rel,stamp=None):
         if _digest(path)!=(data['sha256'],data['size']):
             raise BusinessError('edited_copy','目录中的原文件已被修改，已保留该文件。请通过“添加资料或通知”保存为新版本。',{'path':str(path)})
         return {'relative_path':rel,'size':stat.st_size,'mtime_ns':stat.st_mtime_ns,'created':False}
+    if stamp:
+        raise BusinessError('original_missing','原件缺失。请重新指定文件或从备份恢复。',{'relative_path':rel})
     source=core.resources._blob(data['sha256'],verify=False)
     # Stage near the data root: a long legacy parent plus a UUID temporary
     # name can exceed Win32 MAX_PATH even when the final filename is valid.
@@ -340,7 +343,8 @@ def apply_refile(core, c, p, rid, prepared):
     if _digest(target) != (prepared['sha256'],prepared['size']):
         raise BusinessError('edited_copy', '准备好的目标副本发生变化，尚未更新资料位置。')
     new = copy.deepcopy(old)
-    new['data'].update(library_relative_path=prepared['new_relative_path'], library_subdir=prepared['subdir'])
+    new['data'].update(library_relative_path=prepared['new_relative_path'], library_subdir=prepared['subdir'],
+                       path=ROOT_NAME+'/'+prepared['new_relative_path'])
     entity = core._save(c,old,new,rid,'refile_source')
     register(c,entity,prepared['published'])
     return {'entity':entity, 'library':location(core,c,entity), 'previous_relative_path':prepared['old_relative_path']}
@@ -365,8 +369,14 @@ def _remove_old(path, digest, size):
     if _digest(path) != (digest,size):
         raise BusinessError('edited_copy', '旧位置已有外部修改，保留该副本。')
     path = _archive_path(path,file=True)
-    path.chmod(0o600)
-    path.unlink()
+    mode = path.stat().st_mode
+    try:
+        path.chmod(0o600)
+        path.unlink()
+    except PermissionError as error:
+        if path.exists():
+            path.chmod(mode)
+        raise BusinessError('file_in_use', '文件正被其他程序打开，请关闭后再试。') from error
 
 
 @serialized

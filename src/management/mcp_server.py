@@ -36,6 +36,7 @@ INSTRUCTIONS = (
 )
 
 QueryName = Literal[
+    "original_status",
     "backup_manifest", "verify_backup", "preview_backup_prune",
     "original_review", "academic_terms", "academic_preview", "entity_links", "conversation_targets",
     "codex_connection", "timetables", "timetable_week",
@@ -50,6 +51,7 @@ QueryName = Literal[
     "learning_summary", "assessment_summary", "collection_summary", "project_summary", "coverage_gaps",
 ]
 CommandName = Literal[
+    "resolve_original",
     "prune_backup",
     "register_original", "create_academic_term", "assign_academic_term", "switch_academic_term", "undo_academic_switch", "mark_academic_cleanup", "resume_context_operation",
     "attach_conversation",

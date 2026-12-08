@@ -78,6 +78,9 @@ def main(argv=None):
     restore = commands.add_parser('rehearse')
     restore.add_argument('--snapshot', type=Path, required=True)
     restore.add_argument('--work-parent', type=Path, required=True)
+    migration = commands.add_parser('migrate')
+    migration.add_argument('--snapshot', type=Path, required=True)
+    migration.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     manager = ResourceManager(args.source, read_only_source=True)
     if args.operation == 'backup':
@@ -88,6 +91,9 @@ def main(argv=None):
     elif args.operation == 'verify':
         result = manager.verify_backup(args.snapshot, sample=args.sample)
         result.pop('manifest')
+    elif args.operation == 'migrate':
+        from .storage_migration import migrate
+        result = migrate(manager,args.snapshot,apply=args.apply)
     else:
         result = rehearse(manager, args.snapshot, args.work_parent)
     print(json.dumps(result, ensure_ascii=False))

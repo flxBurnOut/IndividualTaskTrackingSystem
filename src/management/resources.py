@@ -208,16 +208,20 @@ class ResourceManager:
     def _blob(self, sha256: str, *, verify: bool = True) -> Path:
         if not isinstance(sha256, str) or not SHA_PATTERN.fullmatch(sha256):
             raise ResourceError("INVALID_HASH", "资产哈希无效。")
+        from .original_storage import by_hash
+        original = by_hash(self.root, sha256, verify=verify)
+        if original is not None:
+            return original
         path = _plain_path(self.root / "blobs" / sha256)
         if not path.is_file():
-            from .backup_v3 import local_object
-            path = local_object(self.root, sha256)
+            path = _plain_path(self.root / 'cache' / 'materials' / sha256, file=True)
         if verify and _digest(path)[0] != sha256:
             raise ResourceError("HASH_MISMATCH", "不可变资产完整性检查失败。", {"sha256": sha256})
         return path
 
     def import_file(self, source: str | Path, *, expected_sha256: str | None = None,
-                    max_bytes: int | None = None, media_type: str | None = None) -> dict:
+                    max_bytes: int | None = None, media_type: str | None = None,
+                    original=False, cache=False) -> dict:
         source = _plain_path(source, file=True)
         before = source.stat()
         if max_bytes is not None and before.st_size > max_bytes:
@@ -245,15 +249,21 @@ class ResourceManager:
                 digest = h.hexdigest()
                 if expected_sha256 and digest != expected_sha256:
                     raise ResourceError("HASH_MISMATCH", "输入文件与预期哈希不符。")
-                target = self.root / "blobs" / digest
+                destination = _plain_path(self.root/'cache'/'materials' if cache else self.root/'blobs')
+                destination.mkdir(parents=True, exist_ok=True)
+                target = _plain_path(destination / digest)
+                created = False
                 with self._lock:
-                    if target.exists() or target.is_symlink():
-                        existing = self._blob(digest)
-                        if existing.stat().st_size != size:
+                    from .original_storage import by_hash
+                    authority = by_hash(self.root, digest) if original else None
+                    if authority is None and target.exists():
+                        if _digest(_plain_path(target, file=True)) != (digest,size):
                             raise ResourceError("HASH_MISMATCH", "现存资产与内容地址不符。")
-                    else:
+                    elif authority is None:
                         _publish_new(partial, target)
-                return {"sha256": digest, "size": size, "path": f"blobs/{digest}",
+                        created = True
+                return {**({'_new_original_blob':digest} if original and created else {}),
+                        "sha256": digest, "size": size, "path": target.relative_to(self.root).as_posix(),
                         "filename": source.name, "media_type": media_type or mimetypes.guess_type(source.name)[0] or "application/octet-stream",
                         "state": "ready", "validation": {"integrity": "verified", "content": "not_checked"}}
             finally:

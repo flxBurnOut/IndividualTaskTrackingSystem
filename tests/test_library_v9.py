@@ -24,7 +24,7 @@ def test_legacy_tree_preserves_hidden_paths_and_independent_bytes(tmp_path):
     before=core.query('state');opened=core.query('open_resource',id=e['id']);path=Path(opened['path'])
     assert path.relative_to(core.root).as_posix()=='原文件/Y2S1/.agents/skills/example/SKILL.md'
     assert path.read_bytes()==core.resources._blob(e['data']['sha256']).read_bytes()
-    assert not os.path.samefile(path,core.resources._blob(e['data']['sha256']))
+    assert os.path.samefile(path,core.resources._blob(e['data']['sha256']))
     assert core.query('state')==before
 
 
@@ -54,13 +54,70 @@ def test_different_versions_never_replace_same_name_and_repeat_capture_can_share
     assert core.query('library_folder',owner_id=owner['id'])['issues']==[]
 
 
-def test_missing_readable_file_is_rebuilt_and_database_memories_are_independent(tmp_path):
+def test_missing_original_requires_explicit_relink_and_preserves_memories(tmp_path):
     core=Core(tmp_path/'data');e=migrated(core,tmp_path)
     memory=cmd(core,'create',{'type':'note','title':'Independent memory','data':{'content':'Confirmed personal context'}})['entity']
     original=core.query('open_resource',id=e['id']);path=Path(original['path']);path.chmod(0o666);path.unlink()
-    before=core.query('state');restored=core.query('open_resource',id=e['id'])
-    assert Path(restored['path']).is_file() and core.query('get',id=memory['id'])['entity']==memory
+    before=core.query('state')
+    with pytest.raises(BusinessError,match='原件缺失'):
+        core.query('open_resource',id=e['id'])
+    assert not path.exists() and core.query('get',id=memory['id'])['entity']==memory
     assert core.query('state')==before
+    cmd(core,'resolve_original',{'id':e['id'],'version':e['version'],'action':'relink','path':str(tmp_path/'original.bin')})
+    assert path.read_bytes()==(tmp_path/'original.bin').read_bytes()
+
+
+def test_migration_demands_restore_proof_and_is_repeatable(tmp_path):
+    from management.storage_maintenance import rehearse
+    from management.storage_migration import migrate
+    core=Core(tmp_path/'data')
+    entity=migrated(core,tmp_path)
+    real=Path(core.query('open_resource',id=entity['id'])['path'])
+    old=core.root/'blobs'/entity['data']['sha256']
+    assert old.is_file() and not old.samefile(real)
+    vault=tmp_path/'vault'
+    vault.mkdir()
+    snap=Path(cmd(core,'backup',{'target_dir':str(vault)})['path'])
+    with pytest.raises((ResourceError, FileNotFoundError)):
+        migrate(core.resources,snap,apply=True)
+    assert old.is_file()
+    rehearse(core.resources,snap,tmp_path)
+    assert migrate(core.resources,snap)['duplicate_objects']==1 and old.is_file()
+    assert migrate(core.resources,snap,apply=True)['duplicate_objects']==1
+    assert not old.exists() and real.read_bytes()==(tmp_path/'original.bin').read_bytes()
+    assert migrate(core.resources,snap,apply=True)['duplicate_objects']==0
+
+
+def test_busy_and_windows_sharing_gate_leave_record_and_path_untouched(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from management import original_storage
+    core,owner,entity,path=owned_original(tmp_path)
+    with core.file_activity.hold(entity['data']['sha256']), pytest.raises(BusinessError,match='正在'):
+        archive_command(core,entity,'课件')
+    @contextmanager
+    def sharing_violation(_):
+        raise BusinessError('file_in_use','文件正被其他程序打开')
+        yield
+    monkeypatch.setattr(original_storage,'delete_access',sharing_violation)
+    with pytest.raises(BusinessError,match='打开'):
+        archive_command(core,entity,'课件')
+    assert path.exists() and core.query('get',id=entity['id'])['entity']==entity
+
+
+def test_worker_discards_parse_if_original_changes(tmp_path,monkeypatch):
+    import hashlib,json
+    from management import source_worker
+    source=tmp_path/'read.txt'
+    source.write_bytes(b'before')
+    (tmp_path/'input.json').write_text(json.dumps({'source_path':str(source),'original_name':'read.txt',
+        'expected_sha256':hashlib.sha256(b'before').hexdigest()}),'utf-8')
+    def change(*_,**__):
+        source.write_bytes(b'after')
+        return {'text':'stale','images':[]}
+    monkeypatch.setattr(source_worker,'parse',change)
+    source_worker.worker(tmp_path)
+    assert json.loads((tmp_path/'result.json').read_text('utf-8'))['ok'] is False
+    assert not (tmp_path/'text.txt').exists()
 
 
 def test_edited_original_is_preserved_and_can_be_imported_as_new_version(tmp_path):
@@ -69,8 +126,12 @@ def test_edited_original_is_preserved_and_can_be_imported_as_new_version(tmp_pat
     path=Path(core.query('open_resource',id=e['id'])['path']);path.chmod(0o666);path.write_bytes(b'User edited copy')
     with pytest.raises(BusinessError,match='已被修改'):core.query('open_resource',id=e['id'])
     result=core.query('library_folder');assert len(result['issues'])==1
-    assert path.read_bytes()==b'User edited copy' and core.resources._blob(e['data']['sha256']).read_bytes()==original_bytes
-    new=cmd(core,'add_source',{'path':str(path)})['entity']
+    assert path.read_bytes()==b'User edited copy' and original_bytes != path.read_bytes()
+    with pytest.raises(ResourceError,match='外部修改'):
+        core.resources._blob(e['data']['sha256'])
+    observed=core.query('original_status',id=e['id'],force=True)
+    cmd(core,'resolve_original',{'id':e['id'],'version':e['version'],'action':'register_version','observed_sha256':observed['observed_sha256']})
+    new=core.query('get',id=e['id'])['entity']
     assert new['data']['sha256']!=e['data']['sha256']
 
 
@@ -175,12 +236,13 @@ def test_destination_pages_and_refile_keep_identity_index_and_restored_path(tmp_
     assert result['previous_relative_path']==entity['data']['library_relative_path']
     assert moved['id']==entity['id'] and moved['version']==entity['version']+1
     assert moved['parent_id']==entity['parent_id'] and moved['title']==entity['title']
-    changed={'library_subdir','library_relative_path'}
+    changed={'library_subdir','library_relative_path','path'}
     assert {k:v for k,v in moved['data'].items() if k not in changed} == {k:v for k,v in entity['data'].items() if k not in changed}
     assert moved['data']['library_subdir']=='课件/Week 3'
     assert moved['data']['library_relative_path']==new_path.relative_to(core.root/'原文件').as_posix()
     assert new_path.read_bytes()==b'Synthetic immutable lesson' and not old_path.exists()
-    assert not os.path.samefile(new_path,core.resources._blob(moved['data']['sha256']))
+    assert os.path.samefile(new_path,core.resources._blob(moved['data']['sha256']))
+    assert (core.root/moved['data']['path']).samefile(new_path)
     with core.store.connect() as c:
         indexed=dict(c.execute('SELECT * FROM library_files WHERE entity_id=?',(entity['id'],)).fetchone())
     assert indexed['relative_path']==moved['data']['library_relative_path'] and indexed['sha256']==entity['data']['sha256']
@@ -210,7 +272,11 @@ def test_refile_rejects_changed_or_conflicting_bytes_without_overwrite(tmp_path,
     assert core.query('state')==before and core.query('get',id=entity['id'])['entity']==entity
     assert old_path.read_bytes()==(b'User edited original' if case=='edited_original' else b'Synthetic immutable lesson')
     if case=='different_target':assert target.read_bytes()==b'Other existing material'
-    assert core.resources._blob(entity['data']['sha256']).read_bytes()==b'Synthetic immutable lesson'
+    if case=='edited_original':
+        with pytest.raises(ResourceError,match='外部修改'):
+            core.resources._blob(entity['data']['sha256'])
+    else:
+        assert core.resources._blob(entity['data']['sha256']).read_bytes()==b'Synthetic immutable lesson'
 
 
 def test_refile_preserves_old_path_shared_by_another_asset(tmp_path):

@@ -61,6 +61,13 @@ def _lock(core):
 
 
 def extract_batch(core,key):
+    with core.store.connect() as c:
+        record = c.execute('SELECT sha256 FROM material_catalog WHERE key=?',(key,)).fetchone()
+    with core.file_activity.hold(record[0] if record else '*'):
+        return _extract_batch(core, key)
+
+
+def _extract_batch(core,key):
     """Only one disposable reader at a time; no DB locks across file I/O."""
     with _lock(core):
         with core.store.connect() as c:
@@ -79,7 +86,7 @@ def extract_batch(core,key):
                 state['coverage']=encode(prior)
             with tempfile.TemporaryDirectory(prefix='material-',dir=core.resources.root/'.staging') as folder:
                 root=Path(folder)
-                request={'batch':True,'source_path':str(blob),'original_name':state['name'],
+                request={'batch':True,'source_path':str(blob),'expected_sha256':state['sha256'],'original_name':state['name'],
                          'layout_mode':state['layout'],'cursor':json.loads(state['cursor']),'batch_units':json.loads(state['coverage']).get('batch_units',40)}
                 (root/'input.json').write_text(encode(request),encoding='utf-8')
                 args=[sys.executable,'-m','management.source_worker',str(root)]
@@ -116,7 +123,7 @@ def extract_batch(core,key):
                     relative=Path(item['path'])
                     if str(relative)!=relative.name:raise BusinessError('source_parse','读取器返回无效内容路径。')
                     maximum=12*1024*1024 if item['kind']=='image' else 32000
-                    meta=core.resources.import_file(root/relative,max_bytes=maximum,
+                    meta=core.resources.import_file(root/relative,max_bytes=maximum,cache=True,
                         media_type='image/png' if item['kind']=='image' else 'text/plain')
                     entries.append({**meta,'kind':item['kind'],'locator':item['locator'][:600]})
             with core.store.lock,core.store.connect() as c:
@@ -239,6 +246,10 @@ def _check_source_version(c,identifier,version):
         raise BusinessError('context_changed','原件版本已变化或已归档，请 refresh_context 后继续同一操作，不能把旧内容当作当前原件。',
             {'source_id':identifier,'expected_version':version,'current_version':current['version'] if current else None,
              'next_action':'refresh_context','progress_preserved':True})
+    from .original_storage import entity_row, require_file
+    row = entity_row(c, identifier)
+    if row:
+        require_file(Path(c.execute('PRAGMA database_list').fetchone()[2]).parent, row)
 
 
 
@@ -326,8 +337,12 @@ def read_material(core,p):
 
 
 def verified_bytes(core,sha):
-    from .resources import ResourceError
-    try:raw=core.resources._blob(sha,verify=False).read_bytes()
+    from .resources import ResourceError, _plain_path, SHA_PATTERN
+    if not isinstance(sha,str) or not SHA_PATTERN.fullmatch(sha):
+        raise BusinessError('source_integrity','缓存内容标识无效。')
+    try:
+        file = _plain_path(core.root/'cache'/'materials'/sha)
+        raw = (file if file.is_file() else core.resources._blob(sha,verify=False)).read_bytes()
     except (ResourceError,OSError) as error:
         failure=_read_failure(error)
         raise BusinessError(failure['code'],failure['message'],failure['details']) from error

@@ -129,8 +129,12 @@ def object_workspace(core,c,p):
         e=core.store.entity(row)
         e['cleanup_marked']=bool(c.execute('SELECT 1 FROM academic_cleanup WHERE entity_id=?',(e['id'],)).fetchone())
         e['reference_only']=e['type']=='file_reference'
-        e['exists']=(Path(e['data'].get('local_path','')).is_file() if e['reference_only'] else
-          True if e['type']=='bundle' else (core.root/'blobs'/e['data'].get('sha256','missing')).is_file())
+        from .original_storage import entity_row,file_state
+        registered = entity_row(c, e['id'])
+        e['file_state'] = file_state(core.root, registered)[0] if registered else None
+        e['exists']=(e['file_state'] != 'missing' if registered else
+                     Path(e['data'].get('local_path','')).is_file() if e['reference_only'] else
+                     True if e['type']=='bundle' else (core.root/'blobs'/e['data'].get('sha256','missing')).is_file())
         files.append(e)
     files_next_offset=files_offset+files_limit if len(rows)>files_limit else None
     course_info=None

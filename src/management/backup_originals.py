@@ -68,6 +68,8 @@ def select_assets(c):
     found = {}
     for row in c.execute("SELECT data FROM entities WHERE type IN ('asset','artifact','bundle')"):
         d = json.loads(row[0])
+        if d.get('local_file_state') == 'cleared':
+            continue
         for item in [d, *d.get("entries", [])]:
             if item.get("sha256"):
                 found[item["sha256"]] = item

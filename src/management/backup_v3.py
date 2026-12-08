@@ -64,18 +64,6 @@ def access(path):
     return nullcontext()
 
 
-def local_object(root, sha):
-    from .library import relative
-    db = _plain_path(root / 'database.sqlite3')
-    if db.is_file():
-        with closing(_connect_readonly(db)) as conn:
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_files'").fetchone():
-                rows = conn.execute('SELECT relative_path,size FROM library_files WHERE sha256=? ORDER BY relative_path', (sha,))
-                for rel, size in rows:
-                    file = _archive_path(root / ROOT_NAME / relative(rel))
-                    if file.is_file() and file.stat().st_size == size and _digest(file) == (sha, size):
-                        return file
-    return _plain_path(root / 'cache' / 'materials' / sha, file=True)
 
 
 def validate_snapshot(path, manifest, assets, conn):
@@ -117,6 +105,17 @@ def restore_metadata(manager, stage, destination, pool, manifest):
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'material_chunks' in tables and not manifest['cache_included']:
             reset_material_cache(conn)
+        elif 'material_chunks' in tables:
+            folder = _plain_path(stage/'cache'/'materials')
+            folder.mkdir(parents=True,exist_ok=True)
+            business = {a['sha256'] for a in backup_originals.select_assets(conn)}
+            for chunk in backup_originals.cache_assets(conn):
+                sha,size = chunk['sha256'],chunk['size']
+                internal = _plain_path(stage/'blobs'/sha)
+                if internal.exists() and sha not in business:
+                    os.rename(internal, folder/sha)
+                else:
+                    manager._copy_verified(pool/sha, folder/sha, sha, size)
         columns = {r[1] for r in conn.execute('PRAGMA table_info(library_files)')}
         if 'mtime_ns' in columns:
             for item in manifest['originals']:
@@ -124,6 +123,10 @@ def restore_metadata(manager, stage, destination, pool, manifest):
                     stamp = _archive_path(stage / ROOT_NAME / item['path'], file=True).stat().st_mtime_ns
                     conn.execute('UPDATE library_files SET mtime_ns=? WHERE relative_path=? AND sha256=?',
                                  (stamp, item['path'], item['sha256']))
+        if 'entities' in tables and 'entity_id' in columns:
+            conn.execute("""UPDATE entities SET data=json_set(data,'$.path',?||'/'||
+                (SELECT relative_path FROM library_files WHERE entity_id=entities.id))
+                WHERE id IN (SELECT entity_id FROM library_files)""",(ROOT_NAME,))
         for item in manifest['references']:
             key = hashlib.sha256(item['id'].encode()).hexdigest()
             rel = Path('引用文件') / key / item['name']

@@ -1,6 +1,9 @@
 """Bounded document reading in a disposable child process, with no execution."""
 from __future__ import annotations
 import email.policy
+import hashlib
+import os
+from contextlib import contextmanager
 from email.parser import BytesParser
 from html.parser import HTMLParser
 import json
@@ -183,17 +186,39 @@ def parse(source,name,workspace,*,layout_mode=None):
     if status=='unsupported':warnings.append('文件已保存，但没有可提取正文。请提供截图或粘贴文字。')
     return {'text':text,'images':images,'status':status,'coverage':coverage,'warnings':warnings}
 
+@contextmanager
+def guarded_read(path, expected):
+    from .resources import _archive_path
+    if not expected:
+        yield
+        return
+    path = _archive_path(path)
+    with path.open('rb') as handle:
+        start = os.fstat(handle.fileno())
+        if expected and hashlib.file_digest(handle, 'sha256').hexdigest() != expected:
+            raise ValueError('原件内容与登记版本不同。')
+        yield
+        end = os.fstat(handle.fileno())
+        current = _archive_path(path, file=True).stat()
+        stamp = lambda s: (s.st_size, s.st_mtime_ns, s.st_ino)
+        handle.seek(0)
+        if stamp(start) != stamp(end) or stamp(start) != stamp(current) or (
+                expected and hashlib.file_digest(handle, 'sha256').hexdigest() != expected):
+            raise ValueError('原件在读取期间变化，本批解析结果已丢弃。')
+
+
 def worker(workspace):
     root=Path(workspace).resolve();request=json.loads((root/'input.json').read_text('utf-8'))
     try:
-        if request.get('batch'):
-            from .material_worker import parse_batch
-            result=parse_batch(request['source_path'],request['original_name'],root,cursor=request.get('cursor'),layout=request.get('layout_mode'),batch_units=request.get('batch_units',40))
-            (root/'result.json').write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
-            return 0
-        value=parse(request['source_path'],request['original_name'],root,layout_mode=request.get('layout_mode'))
-        (root/'text.txt').write_text(value.pop('text'),encoding='utf-8')
-        result={'ok':True,**value}
+        with guarded_read(request['source_path'], request.get('expected_sha256')):
+            if request.get('batch'):
+                from .material_worker import parse_batch
+                result=parse_batch(request['source_path'],request['original_name'],root,cursor=request.get('cursor'),layout=request.get('layout_mode'),batch_units=request.get('batch_units',40))
+            else:
+                value=parse(request['source_path'],request['original_name'],root,layout_mode=request.get('layout_mode'))
+                result={'ok':True,**value}
+        if 'text' in result:
+            (root/'text.txt').write_text(result.pop('text'),encoding='utf-8')
     except Exception as error:
         from .materials import _read_failure
         failure=_read_failure(error)

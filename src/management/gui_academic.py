@@ -1,6 +1,6 @@
 """Semester preparation, closure preview and link browsing."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QInputDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
@@ -203,7 +203,7 @@ class AcademicDialog(QDialog):
 class OriginalsDialog(QDialog):
     def __init__(self,bridge,parent):
         super().__init__(parent)
-        self.setWindowTitle('核对未登记原文件')
+        self.setWindowTitle('原文件状态与对账')
         self.resize(690,400)
         self.bridge=bridge
         panel=QVBoxLayout(self)
@@ -212,14 +212,18 @@ class OriginalsDialog(QDialog):
         self.files=QListWidget()
         panel.addWidget(self.info)
         panel.addWidget(self.files,1)
-        self.save=button('登记所选原件',self.register)
+        self.save=button('处理所选原件',self.register)
         panel.addWidget(self.save)
+        refresh=QHBoxLayout()
+        refresh.addWidget(button('刷新所选状态',self.refresh_selected))
+        refresh.addWidget(button('全目录对账刷新',lambda:self.reload(True)))
+        panel.addLayout(refresh)
         panel.addWidget(button('关闭',self.close))
         self.reload()
 
-    def reload(self):
+    def reload(self,force=False):
         self.save.setEnabled(False)
-        self.bridge.query('original_review',self.loaded,self.failed)
+        self.bridge.query('original_review',self.loaded,self.failed,force=force)
 
     def failed(self,error):
         self.info.setText(error.get('message',str(error)))
@@ -231,14 +235,56 @@ class OriginalsDialog(QDialog):
             item=QListWidgetItem(row['path']+' · '+('已有相同内容' if row['duplicate_count'] else '独有内容'))
             item.setData(Qt.ItemDataRole.UserRole,row)
             self.files.addItem(item)
+        for row in result.get('issues',[]):
+            label='原件缺失' if row['state']=='missing' else '已被外部修改'
+            item=QListWidgetItem(row['path']+' · '+label)
+            item.setData(Qt.ItemDataRole.UserRole,row)
+            self.files.addItem(item)
         self.info.setText(f"已登记 {result['registered_count']} 个路径，未登记 {len(result['items'])} 个，已登记但文件缺失 {len(result['missing'])} 个。")
         if self.files.count():self.files.setCurrentRow(0)
         self.save.setEnabled(bool(self.files.count()))
+
+    def refresh_selected(self):
+        item=self.files.currentItem()
+        if not item:
+            return
+        row=item.data(Qt.ItemDataRole.UserRole)
+        if not row.get('id'):
+            self.reload()
+            return
+        def loaded(value):
+            item.setData(Qt.ItemDataRole.UserRole,value)
+            label={'ok':'一致','missing':'原件缺失','modified':'已被外部修改'}[value['state']]
+            item.setText(value['path']+' · '+label)
+        self.bridge.query('original_status',loaded,self.failed,id=row['id'],force=True)
 
     def register(self):
         item=self.files.currentItem()
         if item is None:return
         row=item.data(Qt.ItemDataRole.UserRole)
+        if row.get('state'):
+            if row['state']=='ok':
+                return
+            actions = {'保留当前状态':'keep','从备份恢复':'restore'}
+            if row['state']=='missing':
+                actions['重新指定文件']='relink'
+            else:
+                actions['登记为新版本']='register_version'
+            choice,ok=QInputDialog.getItem(self,'处理原件',row['path'],list(actions),0,False)
+            if not ok or actions[choice]=='keep':
+                return
+            args={k:v for k,v in row.items() if k in ('id','version','observed_sha256')}
+            args['action']=actions[choice]
+            if args['action']=='restore':
+                args['snapshot']=QFileDialog.getExistingDirectory(self,'选择含此版本的备份快照')
+                if not args['snapshot']:return
+            if args['action']=='relink':
+                args['path']=QFileDialog.getOpenFileName(self,'选择原内容文件')[0]
+                if not args['path']:return
+            if QMessageBox.question(self,'确认处理',f"{choice}：{row['path']}？")!=QMessageBox.StandardButton.Yes:
+                return
+            self.bridge.command('resolve_original',args,lambda _:self.reload(),self.failed)
+            return
         owner=row.get('owner_title') or '未归类'
         if QMessageBox.question(self,'登记原件',f"保留原路径并将「{row['path']}」登记到「{owner}」？")!=QMessageBox.StandardButton.Yes:return
         self.save.setEnabled(False)

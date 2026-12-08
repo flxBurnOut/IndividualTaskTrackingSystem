@@ -24,6 +24,7 @@ COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
             "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "prune_backup", "restore_backup", "export_asset", "adopt_artifact"]
+COMMANDS += ['resolve_original']
 
 
 def date_value(value, label="日期"):
@@ -52,6 +53,8 @@ class Core:
         self._desktop_gateway = None
         self._desktop_gateway_lock = threading.Lock()
         self.library_lock = threading.RLock()
+        from .original_storage import FileActivity
+        self.file_activity = FileActivity()
         from .extensions import ExtensionRegistry
         self.extensions = ExtensionRegistry()
 
@@ -166,7 +169,10 @@ class Core:
     def _query(self, c, name, p):
         if name == 'original_review':
             from .original_review import scan
-            return scan(self,c)
+            return scan(self,c,force=p.get('force') is True)
+        if name == 'original_status':
+            from .original_review import state
+            return state(self,c,p)
         if name == 'academic_terms':
             return academic_terms.terms(c)
         if name == 'academic_preview':
@@ -378,12 +384,24 @@ class Core:
         # Library publication and path changes share a dedicated lock. Ordinary
         # business writes stay responsive, while a late materialize cannot
         # recreate a previous path during a refile operation.
-        if name in {'add_source', 'import_asset', 'refile_source', 'backup','register_original'}:
+        if name in {'refile_source', 'backup', 'export_asset', 'resolve_original'}:
+            from .original_storage import command_access
+            with self.store.connect() as c:
+                replay = c.execute('SELECT 1 FROM receipts WHERE request_id=?',(request_id,)).fetchone()
+            if replay:
+                with self.library_lock:
+                    return self._command(name,payload,request_id=request_id,epoch=epoch,expected_revision=expected_revision)
+            with command_access(self, name, payload), self.library_lock:
+                return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
+        if name in {'add_source', 'import_asset','register_original'}:
             with self.library_lock:
                 return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
         return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
 
     def _file_receipt(self, name, receipt):
+        if name in {'add_source', 'import_asset', 'register_original'}:
+            from .original_storage import finish_import
+            finish_import(self, receipt['request_id'])
         if name == 'refile_source':
             from .library import finish_refile
             return {**receipt, 'archive_cleanup': finish_refile(self, receipt['request_id'])}
@@ -402,7 +420,7 @@ class Core:
             raise BusinessError("request_limit", "请求过大，请将大内容存为资料附件。")
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
 
-        io_command = name in {"register_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset"}
+        io_command = name in {"register_original","resolve_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset"}
 
         def check(c, *, check_revision=True):
             state = self.store.state(c)
@@ -465,7 +483,13 @@ class Core:
                 c.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?)", (request_id, fingerprint, epoch, name, encode(result), revision, now()))
                 if io_command:
                     c.execute("UPDATE io_operations SET status='committed',updated_at=? WHERE request_id=?", (now(), request_id))
-                c.commit()
+                if name=='refile_source':
+                    from .original_storage import delete_access
+                    from .library import ROOT_NAME,relative
+                    with delete_access(self.root/ROOT_NAME/relative(prepared['old_relative_path'])):
+                        c.commit()
+                else:
+                    c.commit()
             except BusinessError:
                 c.rollback()
                 raise
@@ -479,6 +503,9 @@ class Core:
         return self._file_receipt(name, receipt)
 
     def _prepare(self, name, p):
+        if name=='resolve_original':
+            from .original_review import prepare_resolution
+            return prepare_resolution(self,p)
         if name=='register_original':
             from .original_review import prepare
             return prepare(self,p)
@@ -545,7 +572,7 @@ class Core:
             from .sources import _owner, existing_import
             if p.get('library_subdir') is not None: subdirectory(p['library_subdir'])
             with self.store.connect() as c: _owner(self,c,p.get('owner_id'))
-            data = self.resources.import_file(p["path"])
+            data = self.resources.import_file(p["path"], original=True)
             with self.store.connect() as c:
                 existing=existing_import(self,c,p,data['sha256'])
                 if existing:
@@ -553,7 +580,8 @@ class Core:
                     materialize(self,existing)
                     return {**data,'_existing_id':existing['id']}
             published = prepare(self,data,Path(p['path']).name,p.get('owner_id'),library_subdir=p.get('library_subdir'))
-            return {**data,'library_relative_path':published['relative_path'], 'library_subdir':published['subdir'],
+            return {**data,'path':'原文件/'+published['relative_path'],
+                    'library_relative_path':published['relative_path'], 'library_subdir':published['subdir'],
                     'source_owner_id':p.get('owner_id'), '_library':published}
         if name == "backup":
             from .backup_originals import select_assets
@@ -614,6 +642,9 @@ class Core:
         return None
 
     def _dispatch(self, c, name, p, rid, prepared=None):
+        if name=='resolve_original':
+            from .original_review import apply_resolution
+            return apply_resolution(self,c,p,rid,prepared)
         if name=='register_original':
             from .original_review import register
             return register(self,c,p,rid,prepared)
