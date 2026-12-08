@@ -51,6 +51,7 @@ def register(c,sha,name,layout=None):
     key=material_key(sha,name,layout)
     c.execute("""INSERT OR IGNORE INTO material_catalog(key,sha256,name,layout,updated_at)
         VALUES (?,?,?,?,?)""",(key,sha,name,layout,now()))
+    c.execute("UPDATE material_catalog SET status='pending' WHERE key=? AND status='evicted'",(key,))
     return key
 
 
@@ -216,7 +217,7 @@ def sync_steps(c,op):
 def incomplete_sources(core,c,op):
     bind_sources(core,c,op);sync_steps(c,op)
     return [r[0] for r in c.execute("""SELECT entity_id FROM context_sources s LEFT JOIN material_catalog m ON m.key=s.material_key
-        WHERE s.operation_id=? AND (s.material_key IS NULL OR m.status IN ('pending','paused')) LIMIT 20""",(op['id'],))]
+        WHERE s.operation_id=? AND (s.material_key IS NULL OR m.status IN ('pending','paused','evicted')) LIMIT 20""",(op['id'],))]
 
 
 def _source_for_read(core,p):
@@ -235,7 +236,7 @@ def _source_for_read(core,p):
             if not source:raise BusinessError('source_scope','这个原件不在本轮所选范围。')
         else:
             source=c.execute("""SELECT s.* FROM context_sources s JOIN material_catalog m ON m.key=s.material_key
-                WHERE s.operation_id=? AND m.status='pending' ORDER BY m.updated_at,s.entity_id LIMIT 1""",(op['id'],)).fetchone()
+                WHERE s.operation_id=? AND m.status IN ('pending','evicted') ORDER BY m.updated_at,s.entity_id LIMIT 1""",(op['id'],)).fetchone()
         if source:_check_source_version(c,source['entity_id'],source['version'])
         c.commit();return dict(source) if source else None
 

@@ -239,7 +239,7 @@ def content(core,p):
         from .materials import extraction_summary, extract_batch
         with core.store.connect() as c:
             pending = c.execute('SELECT status,chunks FROM material_catalog WHERE key=?',(key,)).fetchone()
-        if pending and pending['status']=='pending' and not pending['chunks']:
+        if pending and pending['status'] in ('pending','evicted') and not pending['chunks']:
             extract_batch(core,key)
         extraction=extraction_summary(core,key)
         offset=max(0,int(p.get('offset',0)));limit=max(1,min(24000,int(p.get('limit',12000))))

@@ -226,6 +226,8 @@ def test_purge_duplicate_preserves_remaining_reference_and_cache_can_be_rebuilt(
     assert core.query('storage_cache')['chunks']['objects']>0
     cmd(core,'clear_material_cache',{'confirm':True})
     assert not list((core.root/'cache'/'materials').iterdir())
+    from management.materials import idle_batch
+    assert idle_batch(core) is False
     assert core.query('get',id=note['id'])['entity']==note
     assert 'synthetic text' in core.query('source_content',id=second['id'])['text']
     assert core.query('storage_cache')['chunks']['objects']>0

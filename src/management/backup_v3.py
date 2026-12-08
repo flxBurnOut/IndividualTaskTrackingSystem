@@ -94,7 +94,7 @@ def validate_snapshot(path, manifest, assets, conn):
 
 def reset_material_cache(conn):
     conn.execute('DELETE FROM material_chunks')
-    conn.execute("""UPDATE material_catalog SET cursor='{}',status='pending',units_done=0,chunks=0,coverage='{}',error=NULL""")
+    conn.execute("""UPDATE material_catalog SET cursor='{}',status='evicted',units_done=0,chunks=0,coverage='{}',error=NULL""")
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_sources'").fetchone():
         conn.execute('UPDATE context_sources SET indexed_chunks=0')
 
