@@ -169,6 +169,8 @@ def test_restore_from_backup_preserves_an_external_edit(tmp_path):
     result=cmd(core,'resolve_original',{'id':entity['id'],'version':entity['version'],'action':'restore',
                                         'snapshot':snap,'observed_sha256':info['observed_sha256']})
     assert path.read_bytes()==original and Path(result['saved_external_edit']).read_bytes()==b'external edit'
+    next_snapshot=cmd(core,'backup',{'target_dir':str(vault)})
+    assert next_snapshot['report']['unregistered_original_count']==1
 
 
 def test_storage_filters_recycle_restore_clear_and_permanent(tmp_path):

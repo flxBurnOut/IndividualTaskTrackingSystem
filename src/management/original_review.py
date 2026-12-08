@@ -100,10 +100,11 @@ def prepare_resolution(core,p):
         if info['state']=='modified':
             if _digest(path)[0]!=info['observed_sha256']:
                 raise BusinessError('entity_conflict','文件在恢复前变化，请重新核对。')
-            saved=_plain_path(core.root/'recycle'/'original-edits'/token)
-            saved.parent.mkdir(parents=True,exist_ok=True)
+            # Keep the user's edit in the ordinary originals inventory so later
+            # backups preserve it and reconciliation can offer registration.
+            saved=_archive_path(path.with_name(library.safe_name(path.stem[:70]+' (外部编辑 '+token[:12]+')'+path.suffix)))
             if saved.exists():
-                raise BusinessError('operation_pending','已保留一份外部编辑，请核对此前操作。')
+                raise BusinessError('operation_pending','原文件目录中已保留一份外部编辑，请核对此前操作。')
             core.resources._copy_verified(path,saved,info['observed_sha256'],path.stat().st_size)
             old_mode=path.stat().st_mode
             try:
