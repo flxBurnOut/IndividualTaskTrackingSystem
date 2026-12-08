@@ -176,7 +176,7 @@ def _settings_tutorials(dialog, manager):
             TourStep(lambda: first_visible(dialog.codex_bridge_start, dialog.ai_save), '保存设置，再核对实际连接', '先保存所选处理方式。在 Codex 桌面同步显示时，可点击“连接 Codex”并核对实时状态；仅在管理软件中处理时，从讨论窗口发送，回复不保证同步到 Codex 桌面。'),
         ]),
         '数据与高级': ('data', lambda: [
-            TourStep(lambda: visible_button(dialog, '创建并核验备份'), '保留和备份自己的资料', '通过这个按钮创建并核验备份。恢复会写入新的空目录，外部文件引用仍需保留原件；本页上方可核对当前数据位置。升级软件时继续使用原数据目录。'),
+            TourStep(dialog.backup_button, '保留和备份自己的资料', '点击“创建增量备份”并选择备份目录。同一目录会复用已保存的文件。可以在本页核验备份或恢复到新的空目录。'),
         ]),
     }
     for index in range(dialog.tabs.count()):

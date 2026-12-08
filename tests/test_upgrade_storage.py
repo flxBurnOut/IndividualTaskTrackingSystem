@@ -220,6 +220,36 @@ def test_retention_reclaims_only_excess_completed_snapshots(tmp_path,monkeypatch
     assert (unknown/'keep.txt').is_file()
 
 
+def test_retention_recognizes_inactive_sqlite_sidecars_and_protects_open_reader(tmp_path,monkeypatch):
+    from contextlib import closing
+
+    seed(tmp_path,monkeypatch,'1.4.2')
+    for version in ('1.5.0','1.5.1'):
+        monkeypatch.setattr(management,'__version__',version)
+        upgrades.choose(tmp_path,True,3)
+        Store(tmp_path)
+    first,latest=sorted((tmp_path/upgrades.BACKUP_DIR).iterdir(),
+        key=lambda path: json.loads((path/'upgrade.json').read_text('utf-8'))['created_at'])
+    db=first/'database.sqlite3'
+    wal=first/'database.sqlite3-wal'
+    shm=first/'database.sqlite3-shm'
+    with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as reader:
+        reader.execute('BEGIN')
+        reader.execute('SELECT count(*) FROM entities').fetchone()
+        assert wal.stat().st_size==0
+        saved_shm=shm.read_bytes()
+        assert upgrades.prune_snapshots(tmp_path,1)=={'count':1,'keep':1}
+        assert upgrades.prune_snapshots(tmp_path,1,apply=True)['count']==0
+        assert reader.execute('SELECT count(*) FROM entities').fetchone()
+    wal.write_bytes(b'synthetic outstanding log')
+    shm.write_bytes(saved_shm)
+    assert upgrades.prune_snapshots(tmp_path,1,apply=True)['count']==0
+    assert db.exists()
+    wal.write_bytes(b'')
+    assert upgrades.prune_snapshots(tmp_path,1,apply=True)['count']==1
+    assert not first.exists() and (latest/'database.sqlite3').is_file()
+
+
 def test_concurrent_schema_start_is_rejected_without_mutation(tmp_path, monkeypatch):
     seed(tmp_path, monkeypatch)
     lock = upgrades.OwnerLock(tmp_path / 'schema-upgrade.lock')

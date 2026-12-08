@@ -393,6 +393,36 @@ async def verify_frozen_mcp_material_continuation(client, params):
     return evidence
 
 
+async def verify_frozen_backup(client, params):
+    vault = checked_path(client.data_dir.parent / 'incremental-backup', ROOT / '.build' / 'checks')
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        async def call(tool, args):
+            response = await session.call_tool(tool, args)
+            assert not response.is_error, response.content
+            return response.structured_content
+
+        summaries = []
+        for _ in range(2):
+            state = await call('query_business', {'name':'state'})
+            receipt = await call('execute_command', {'name':'backup','payload':{'target_dir':str(vault)},
+                'epoch':state['epoch'],'expected_revision':state['revision'],'request_id':str(uuid.uuid4())})
+            assert len(json.dumps(receipt).encode()) < 4096
+            saved = receipt['result']
+            assert saved['state'] == 'complete' and 'manifest' not in saved
+            summaries.append(saved)
+        first, second = summaries
+        assert first['id'] != second['id'] and first['report']['copied_objects'] > 0
+        assert second['report']['copied_objects'] == second['report']['copied_bytes'] == 0
+        assert second['report']['reused_objects'] == first['report']['asset_count']
+        page = await call('query_business', {'name':'backup_manifest',
+            'params':{'path':second['path'],'section':'originals','offset':1,'limit':2}})
+        assert len(page['items']) == 2 and page['total'] == second['report']['original_count']
+        return {'snapshots':2,'registered_and_unregistered_paths':page['total'],
+                'second_copied_bytes':0,'reused_objects':second['report']['reused_objects'],
+                'compact_receipts':True,'paged_manifest':True}
+
+
 async def verify_frozen_agent_profiles(client, executable, data, environment):
     """Actual frozen config/stdio/self-check paths, no external Agent accounts."""
     before = client.state()
@@ -621,6 +651,7 @@ async def main(work_dir, report_path):
         report['frozen_document_worker'] = job['result']['metadata']['validation']
         report['mcp_generic_plan_revision'] = await verify_frozen_mcp_plan_revision(client, params)
         report['mcp_material_continuation'] = await verify_frozen_mcp_material_continuation(client, params)
+        report['mcp_incremental_backup'] = await verify_frozen_backup(client, params)
         report['mcp_client_profiles'] = await verify_frozen_agent_profiles(client, EXE, data, environment)
         report['service_survives_both_entrances'] = service.is_running()
         report['passed'] = True

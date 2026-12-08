@@ -48,6 +48,56 @@ def test_long_text_all_characters_survive_and_restart_reuses_checkpoint(tmp_path
     with core.store.connect() as c:assert before==c.execute('SELECT count(*) FROM material_chunks').fetchone()[0]
 
 
+def test_idle_reader_waits_for_import_to_publish_the_authoritative_path(tmp_path,monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from management import library
+
+    core=Core(tmp_path/'data')
+    document=tmp_path/'handoff.txt'
+    text='Synthetic handoff 中文 evidence.\n'*6200
+    document.write_bytes(text.encode('utf-8'))
+    ready=threading.Event()
+    imported=threading.Event()
+    lock=core.library_lock
+    class ObservedLock:
+        def __enter__(self):
+            if threading.current_thread().name.startswith('idle-reader'):
+                ready.set()
+            return lock.__enter__()
+        def __exit__(self,*exc):
+            return lock.__exit__(*exc)
+    monkeypatch.setattr(core,'library_lock',ObservedLock())
+    resolve=core.resources._blob
+    def observe_resolution(*args,**kwargs):
+        path=resolve(*args,**kwargs)
+        if threading.current_thread().name.startswith('idle-reader') and path.parent==core.root/'blobs':
+            ready.set()
+            assert imported.wait(10)
+        return path
+    monkeypatch.setattr(core.resources,'_blob',observe_resolution)
+    prepare=library.prepare
+    with ThreadPoolExecutor(max_workers=1,thread_name_prefix='idle-reader') as pool:
+        tasks=[]
+        def publish(*args,**kwargs):
+            tasks.append(pool.submit(materials.idle_batch,core))
+            assert ready.wait(10)
+            return prepare(*args,**kwargs)
+        monkeypatch.setattr(library,'prepare',publish)
+        try:
+            asset=source(core,document)
+        finally:
+            imported.set()
+        assert tasks[0].result(timeout=15)
+    key=asset['data']['extraction']['material_key']
+    while materials.idle_batch(core):
+        pass
+    with core.store.connect() as c:
+        assert c.execute('SELECT status FROM material_catalog WHERE key=?',(key,)).fetchone()[0]=='complete'
+        chunks=c.execute('SELECT sha256 FROM material_chunks WHERE material_key=? ORDER BY seq',(key,))
+        assert b''.join(materials.verified_bytes(core,row[0]) for row in chunks)==text.encode('utf-8')
+
+
 def test_more_than_80_pdf_pages_and_last_page_fact(tmp_path):
     from reportlab.pdfgen import canvas
     path=tmp_path/'course.pdf';pdf=canvas.Canvas(str(path))

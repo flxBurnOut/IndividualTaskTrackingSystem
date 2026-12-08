@@ -64,7 +64,10 @@ def _lock(core):
 def extract_batch(core,key):
     with core.store.connect() as c:
         record = c.execute('SELECT sha256 FROM material_catalog WHERE key=?',(key,)).fetchone()
-    with core.file_activity.hold(record[0] if record else '*'):
+    # The import thread holds library_lock until the catalog is committed and
+    # the temporary blob retired. A background batch must resolve its source
+    # on the same side of that handoff on which its worker will open it.
+    with core.library_lock, core.file_activity.hold(record[0] if record else '*'):
         return _extract_batch(core, key)
 
 

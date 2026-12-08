@@ -136,6 +136,21 @@ def choose(root, snapshot, keep):
     _json_write(root / CHOICE_FILE, {k:plan[k] for k in ('from_version','to_version')} | {'snapshot':snapshot})
 
 
+def _snapshot_files(folder):
+    basic = {'database.sqlite3', 'upgrade.json'}
+    files = {f.name for f in folder.iterdir()}
+    if files == basic:
+        return 'database'
+    # Older read-only verification sessions can leave SQLite's shared-memory
+    # index and an empty WAL beside the completed snapshot.
+    if files == basic | {'database.sqlite3-wal', 'database.sqlite3-shm'}:
+        wal = _plain(folder / 'database.sqlite3-wal')
+        shm = _plain(folder / 'database.sqlite3-shm')
+        if wal.is_file() and wal.stat().st_size == 0 and shm.is_file():
+            return 'empty_wal'
+    return None
+
+
 def prune_snapshots(root, keep, *, apply=False):
     keep = _retention(keep)
     directory = _plain(root / BACKUP_DIR)
@@ -144,7 +159,7 @@ def prune_snapshots(root, keep, *, apply=False):
         for folder in directory.iterdir():
             if not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{32}', folder.name) or not _plain(folder).is_dir():
                 continue
-            if {f.name for f in folder.iterdir()} != {'database.sqlite3', 'upgrade.json'}:
+            if not _snapshot_files(folder):
                 continue
             record = json.loads(_plain(folder / 'upgrade.json').read_text('utf-8'))
             db = _plain(folder / 'database.sqlite3')
@@ -158,10 +173,27 @@ def prune_snapshots(root, keep, *, apply=False):
             db = _plain(folder / 'database.sqlite3')
             if _digest(db) != digest:
                 raise BusinessError('upgrade_snapshot_changed', '历史快照校验异常，已保留。')
-        for _, folder, _ in candidates:
-            _plain(folder / 'database.sqlite3').unlink()
+        removed = 0
+        for _, folder, digest in candidates:
+            db = _plain(folder / 'database.sqlite3')
+            if _snapshot_files(folder) == 'empty_wal':
+                # Let SQLite reclaim its own files only when all readers have
+                # released the database. Never unlink a WAL or SHM manually.
+                try:
+                    with contextlib.closing(sqlite3.connect(db.absolute().as_uri() + '?mode=rw', uri=True, timeout=0)) as c:
+                        if c.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone() != (0, 0, 0):
+                            continue
+                except sqlite3.OperationalError:
+                    continue
+                if _digest(db) != digest:
+                    raise BusinessError('upgrade_snapshot_changed', '历史快照校验异常，已保留。')
+            if _snapshot_files(folder) != 'database':
+                continue
+            db.unlink()
             _plain(folder / 'upgrade.json').unlink()
             folder.rmdir()
+            removed += 1
+        return {'count': removed, 'keep': keep}
     return {'count': len(candidates), 'keep': keep}
 
 
