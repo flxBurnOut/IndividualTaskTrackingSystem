@@ -325,6 +325,10 @@ class MainWindow(QMainWindow):
         self.notice = plain_label("", "Notice")
         self.notice.hide()
         main_layout.addWidget(self.notice)
+        self.background_notice = plain_label("", "Notice")
+        self.background_notice.setWordWrap(True)
+        self.background_notice.hide()
+        main_layout.addWidget(self.background_notice)
         self.codex_connection_panel = QWidget()
         connection_row = QHBoxLayout(self.codex_connection_panel)
         connection_row.setContentsMargins(0, 0, 0, 0)
@@ -790,6 +794,20 @@ class MainWindow(QMainWindow):
         dialog.finished.connect(finished)
         dialog.open()
 
+    def show_background_health(self, health):
+        messages = []
+        for name, label in (('worker', '后台任务'), ('scheduler', '提醒调度')):
+            state = health.get(name, {})
+            failures = state.get('consecutive_failures', 0)
+            if failures < 3:
+                continue
+            stamp = state.get('last_success')
+            last = (dt.datetime.fromisoformat(stamp).astimezone().strftime('%m-%d %H:%M:%S')
+                    if stamp else '尚无成功记录')
+            messages.append(f"{label}连续失败 {failures} 次，正在重试。上次正常时间 {last}（{state['last_error']}）")
+        self.background_notice.setText('\n'.join(messages))
+        self.background_notice.setVisible(bool(messages))
+
     def poll_changes(self):
         if self.closed or self.poll_pending or not self.type_map or self.change_cursor is None:
             return
@@ -807,6 +825,8 @@ class MainWindow(QMainWindow):
             self.poll_pending = False
             self.change_cursor = result.get("cursor", self.change_cursor)
             self.change_epoch = result.get("epoch", self.bridge.epoch)
+            if "background" in result:
+                self.show_background_health(result["background"])
             if result.get("items") or result.get("reset_required") or clock_changed and self.section in {"dashboard", "today", "tasks"}:
                 if result.get("reset_required") or any(item.get("action")=="settings" for item in result.get("items",[])):
                     self.load_display_preferences()

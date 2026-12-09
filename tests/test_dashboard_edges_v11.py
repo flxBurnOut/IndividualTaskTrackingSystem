@@ -224,6 +224,19 @@ def test_dashboard_refreshes_on_clock_minute_without_business_changes(app,monkey
     host.today_page.date.deleteLater();app.processEvents()
 
 
+def test_durable_fault_notice_and_recovery(app):
+    label = QLabel()
+    host = SimpleNamespace(background_notice=label)
+    health = {'scheduler': {'last_success':'2030-01-01T00:01:02+00:00',
+                            'consecutive_failures':3, 'last_error':'RuntimeError'}}
+    MainWindow.show_background_health(host, health)
+    assert label.isVisible() and '提醒调度' in label.text() and '上次正常时间' in label.text()
+    health['scheduler']['consecutive_failures'] = 0
+    MainWindow.show_background_health(host, health)
+    assert label.isHidden()
+    label.close()
+
+
 def test_clock_business_day_uses_configured_zone(monkeypatch):
     import management.gui as gui
     class FixedDateTime(dt.datetime):

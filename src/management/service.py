@@ -322,6 +322,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 with self.server.activity():
                     value = self.dispatch(category, name, data)
+            if category == 'query' and name in {'runtime_status', 'changes'}:
+                background = self.server.background
+                if background is not None:
+                    value['background'] = background.health()
             self.send_json(value)
         except Exception as error:
             if isinstance(error, (KeyError, ValueError, TypeError)):

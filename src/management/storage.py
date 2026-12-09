@@ -94,6 +94,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS schedule_runs(
                     schedule_id TEXT NOT NULL,occurrence TEXT NOT NULL,job_id TEXT,
                     created_at TEXT NOT NULL,PRIMARY KEY(schedule_id,occurrence));
+                CREATE TABLE IF NOT EXISTS schedule_checks(
+                    schedule_id TEXT PRIMARY KEY, rule_version INTEGER NOT NULL,
+                    timezone TEXT NOT NULL, checked_at TEXT NOT NULL);
             """)
             from .library import initialize as initialize_library
             from .storage_cleanup import initialize as initialize_cleanup

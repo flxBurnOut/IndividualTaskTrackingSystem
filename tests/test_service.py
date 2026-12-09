@@ -238,6 +238,118 @@ def add_schedule(core, title, time_of_day='08:00', workflow='checkin'):
     }})['result']['entity']
 
 
+@pytest.mark.parametrize('stage', ['queue', 'idle', 'turns', 'prune', 'tick'])
+def test_background_retries_then_recovers_and_reports_health(tmp_path, monkeypatch, stage):
+    from management import materials, context_driver, session_coordinator
+    core = Core(tmp_path)
+    stop = threading.Event()
+    background = Background(core, stop)
+    background._context_pruned = background._native_checked = -4000
+    target, method = {
+        'queue': (core.store, 'connect'), 'idle': (materials, 'idle_batch'),
+        'turns': (session_coordinator, 'check_native_turns'),
+        'prune': (context_driver, 'prune_caches'), 'tick': (background, 'tick'),
+    }[stage]
+    real = getattr(target, method)
+    attempts = []
+    def interrupt_once(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise RuntimeError('transient synthetic failure')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(target, method, interrupt_once)
+    name = 'scheduler' if stage in {'prune','tick'} else 'worker'
+    observations = []
+    def observe(delay):
+        observations.append((delay, background.health()[name]))
+        if len(observations) == 2:
+            stop.set()
+    monkeypatch.setattr(stop, 'wait', observe)
+    getattr(background, name)()
+    assert len(attempts) >= 2
+    assert observations[0][0] == 1 and observations[0][1]['consecutive_failures'] == 1
+    assert observations[1][1]['consecutive_failures'] == 0 and observations[1][1]['last_success']
+
+
+def test_background_health_and_change_poll_agree(service):
+    for query in ('runtime_status', 'changes'):
+        result = service.query(query)
+        assert set(result['background']) == {'worker','scheduler'}
+        assert all(s['consecutive_failures'] == 0 for s in result['background'].values())
+
+
+def test_missed_daily_and_weekly_are_merged_and_durable(tmp_path):
+    core = Core(tmp_path)
+    start = dt.datetime(2030, 1, 1, 0, 0, tzinfo=dt.timezone.utc)
+    daily = add_schedule(core, 'daily', '21:00')
+    weekly = cmd(core, 'create', {'type':'schedule', 'title':'weekly', 'data':{
+        'workflow':'weekly_review', 'frequency':'weekly', 'weekday':start.weekday(),
+        'time':'22:00', 'timezone':'Asia/Shanghai', 'enabled':True}})['result']['entity']
+    Background(core, threading.Event()).tick(start)
+    assert core.query('list', type='notification')['total'] == 0
+    for _ in range(2):
+        Background(Core(tmp_path), threading.Event()).tick(start + dt.timedelta(days=3))
+    notices = core.query('list', type='notification')['items']
+    assert len(notices) == 2
+    by_rule = {n['data']['schedule_id']:n['data'] for n in notices}
+    assert by_rule[weekly['id']]['business_date'] == '2030-01-01'
+    assert '2030-01-03' in by_rule[daily['id']]['content']
+    with core.store.connect() as c:
+        assert c.execute('SELECT count(*) FROM schedule_runs').fetchone()[0] == 4
+    assert core.query('list', type='review')['total'] == 0
+
+
+@pytest.mark.parametrize('keep', [False, True])
+def test_missed_review_respects_closed_course_followups(tmp_path, keep):
+    core = Core(tmp_path)
+    term = cmd(core, 'create_academic_term', {'title': 'Winter'})['result']['term']['id']
+    course = cmd(core,'create',{'type':'course','title':'Prior course','term_id':term})['result']['entity']
+    task = cmd(core,'create',{'type':'task','title':'Work','parent_id':course['id']})['result']['entity']
+    cmd(core,'create_plan',{'date':'2030-01-01','mode':'no_precise_time',
+                            'blocks':[{'target_id':task['id'],'minutes':15}]})
+    add_schedule(core, 'daily', '21:00')
+    start = dt.datetime(2030, 1, 1, 0, 0, tzinfo=dt.timezone.utc)
+    Background(core, threading.Event()).tick(start)
+    cmd(core,'switch_academic_term',{'course_ids':[course['id']], 'from_term_id':term,
+        'preview_revision':core.query('state')['revision'],'keep_ids':[task['id']] if keep else []})
+    Background(Core(tmp_path), threading.Event()).tick(start + dt.timedelta(days=1))
+    assert core.query('list',type='notification')['total'] == int(keep)
+
+
+def test_scheduler_skips_recorded_missed_day_and_deduplicates_time_edit(tmp_path):
+    core = Core(tmp_path)
+    daily = add_schedule(core, 'review', '21:00')
+    start = dt.datetime(2030, 1, 1, 0, 0, tzinfo=dt.timezone.utc)
+    bg = Background(core, threading.Event())
+    bg.tick(start)
+    cmd(core, 'save_review', {'start':'2030-01-01','end':'2030-01-01','text':'Reviewed'})
+    bg.tick(start + dt.timedelta(days=1))
+    assert core.query('list', type='notification')['total'] == 0
+    bg.tick(start + dt.timedelta(days=1, hours=14))
+    cmd(core, 'update', {'id':daily['id'], 'version':daily['version'], 'patch':{'data':{'time':'20:00'}}})
+    bg.tick(start + dt.timedelta(days=1, hours=15))
+    assert core.query('list', type='notification')['total'] == 1
+
+
+def test_scheduler_persistent_failure_backs_off_without_losing_last_success(tmp_path, monkeypatch):
+    stop = threading.Event()
+    bg = Background(Core(tmp_path), stop)
+    waits = []
+    def step():
+        if waits:
+            raise OSError('unavailable')
+        return 15
+    def pause(delay):
+        waits.append(delay)
+        if len(waits) == 5:
+            stop.set()
+    monkeypatch.setattr(stop, 'wait', pause)
+    bg._run_loop('scheduler', step)
+    assert waits == [15, 1, 2, 4, 8]
+    status = bg.health()['scheduler']
+    assert status['consecutive_failures'] == 4 and status['last_success'] and status['last_error'] == 'OSError'
+
+
 @pytest.mark.parametrize('has_plan', [False, True])
 def test_scheduler_two_rules_same_day_remind_once_without_creating_checkins(tmp_path, has_plan):
     core = Core(tmp_path / 'scheduler-synthetic')
