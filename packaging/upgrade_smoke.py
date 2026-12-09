@@ -156,7 +156,8 @@ def seed(service, work):
     assert service.request('query', 'jobs')['total'] == 0
     state = service.request('query', 'state')
     return {'course': course['id'], 'task': task['id'], 'plan': plan['id'],
-            'feedback': feedback['id'], 'asset': asset['id'], 'epoch': state['epoch'], 'revision': state['revision']}
+            'feedback': feedback['id'], 'asset': asset['id'], 'original_sha256': digest(original),
+            'epoch': state['epoch'], 'revision': state['revision']}
 
 
 def seed_saved_history(data, epoch):
@@ -262,7 +263,10 @@ async def run(args):
         identifiers['conversation'] = seed_saved_history(data, identifiers['epoch'])
         layout, before = tables(data / 'database.sqlite3')
         before_files = asset_files(data)
-        assert before_files and any(name.startswith('blobs') for name in before_files)
+        # Legacy builds kept a blob. Single-original builds retain the imported
+        # bytes in the archive tree and retire the temporary import blob.
+        assert any(Path(name).parts[0] in {'blobs','原文件'} and sha == identifiers['original_sha256']
+                   for name, sha in before_files.items()), 'Imported fixture bytes not present before upgrade'
         (work / 'before-tables.json').write_text(json.dumps({'columns': layout, 'rows': before}, ensure_ascii=False, indent=2), 'utf-8')
         report['preserved_table_count'], report['preserved_original_file_count'] = len(layout), len(before_files)
         report['fixture_identity'] = identifiers
@@ -273,6 +277,11 @@ async def run(args):
         state = new.wait_ready(current=True)
         assert state['service_contract']['app_version'] == __version__
         assert state['epoch'] == identifiers['epoch'] and state['revision'] == identifiers['revision']
+        assert state['change_cursor'] > 0
+        poll = new.request('query','changes',{'epoch':state['epoch'],'after':state['change_cursor']},current=True)
+        assert not poll['items'] and not poll['reset_required'] and poll['cursor']==state['change_cursor']
+        assert set(poll['background'])=={'worker','scheduler'}
+        report['checks']['startup_skips_history_and_observes_background'] = True
         assert tables(data / 'database.sqlite3', layout)[1] == before, 'Legacy table values changed during upgrade'
         assert asset_files(data) == before_files, 'Original files changed during upgrade'
         receipt = json.loads((data / 'upgrade-state.json').read_text('utf-8'))

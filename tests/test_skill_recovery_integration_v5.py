@@ -252,6 +252,21 @@ def test_excluding_an_old_draft_keeps_the_new_note_saveable(tmp_path,text):
     assert value['allowed_commands']==['create','update']
 
 
+def test_chat_only_explanation_without_a_note_id_cannot_submit_changes(tmp_path):
+    core = Core(tmp_path)
+    owner = create(core)
+    cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
+    sent = _send_note(core, {'kind':'general'}, '只在这里解释一下这部分笔记', note_id=None)
+    value = sent['job']['input']
+    assert 'selected_skill' not in value['context'] and value['allowed_commands'] == []
+    job = _simulate_claim(core, sent)
+    with pytest.raises(AIError) as save:
+        _submit(core,sent['conversation'],job,[_create_note(owner,'# 不应保存')])
+    assert save.value.code == 'AI_SCOPE_ERROR'
+    _submit(core,sent['conversation'],job,[],summary='仅解释原文。')
+    assert core.query('list',type='note')['total'] == 0
+
+
 @pytest.mark.parametrize('text', ['只解释这个公式', '这份笔记里的速度为什么是负的？'])
 def test_question_retains_scoped_note_without_write_commands(tmp_path,text):
     core = Core(tmp_path)

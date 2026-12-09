@@ -427,7 +427,7 @@ class TimetableImportDialog(QDialog):
 
     def start_changed(self, value):
         if not self.start.chosen: return
-        self.range_hint.setText('从 ' + value.toString('yyyy/MM/dd') + ' 起排课，所在周为第 1 周。下周一开始第 2 周。')
+        self.range_hint.setText('从 ' + value.toString('yyyy/MM/dd') + ' 起排课，所在周为第 1 周。每周从周一开始，按教学周计数时跳过休息周。')
 
     def choose_source(self):
         if self.pending or self.uncertain_stage or not self.valid_epoch(): return

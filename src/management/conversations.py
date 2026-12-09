@@ -312,8 +312,12 @@ def send(core, c, p, rid, prepared=None):
         value['scope_title']=core.store.get(c,scope['entity_id'])['title']
     if reference:
         value['context']['reference_note'] = reference
-        if note_question(text):
-            value['allowed_commands'] = []
+    # A chat-only explanation may refer to a passage pasted into the message,
+    # without a saved note or an explicitly selected writing skill.
+    chat_only_note = (scope['kind'] in course_note_flow.SCOPES and '笔记' in text[:1600]
+                      and course_note_flow.VIEW_ONLY.search(text[:1600]))
+    if (reference or chat_only_note) and note_question(text):
+        value['allowed_commands'] = []
     if selected_skill:
         selected=skill_context(selected_skill)
         value['context']['selected_skill'] = {'id':selected['id'],'version':selected['version'],
