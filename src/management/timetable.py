@@ -85,7 +85,7 @@ def _week_position(config, day):
     recess = config.get('recess_weeks', [])
     if monday.isoformat() in recess:
         return None, True
-    number = (day - start).days // 7 + 1
+    number = ((day - start).days + start.weekday()) // 7 + 1
     if config.get('week_numbering', 'calendar') == 'teaching':
         number -= sum(value < monday.isoformat() for value in recess)
     return number, False
@@ -95,7 +95,7 @@ def validate_timetable_metadata(data, require_complete=False):
     if not isinstance(data,dict):
         raise BusinessError('validation','课表元数据需要对象格式。')
     values={}
-    for key,label in (('semester_start','第一教学周周一'),('semester_end','学期结束日期')):
+    for key,label in (('semester_start','学期开始日期'),('semester_end','学期结束日期')):
         raw=data.get(key)
         if raw in (None,''):
             if require_complete:
@@ -104,9 +104,9 @@ def validate_timetable_metadata(data, require_complete=False):
         else:
             values[key]=_day(raw,label)
     start,end=values['semester_start'],values['semester_end']
-    if start and (start.weekday()!=0 or start.year<2 or start.year>9997):
-        raise BusinessError('timetable_start','第一教学周日期必须是明确的周一，且处于支持范围。')
-    if start and end and not 0 <= (end-start).days < MAX_WEEKS*7:
+    if start and not 2 <= start.year <= 9997:
+        raise BusinessError('timetable_start','学期开始日期超出支持范围。')
+    if start and end and (end < start or (end-start).days + start.weekday() >= MAX_WEEKS*7):
         raise BusinessError('timetable_range','学期范围应为连续 1 到 52 个日历周；结束日包含在内。')
     zone=data.get('timezone')
     if zone in (None,''):
@@ -242,7 +242,7 @@ def _row(core,c,row,metadata,table_id,old=None,table_source=None):
     if a==b:
         raise BusinessError('timetable_time','课表开始和结束不能相同；未猜测零时长或全天课程。')
     semester_start=_day(metadata['semester_start']);semester_end=_day(metadata['semester_end'])
-    origin=semester_start+dt.timedelta(days=weekday)
+    origin=semester_start+dt.timedelta(days=(weekday-semester_start.weekday()) % 7)
     if origin>semester_end:
         raise BusinessError('timetable_no_occurrence','该星期不在所填学期范围内。')
     if row.get('weeks_unknown') is True:
@@ -257,8 +257,11 @@ def _row(core,c,row,metadata,table_id,old=None,table_source=None):
                            for w in range(MAX_WEEKS) if origin + dt.timedelta(weeks=w) <= semester_end}
             if any(w not in valid_weeks for w in weeks):
                 raise BusinessError('timetable_weeks', '跳过休息周后，指定教学周的该次课超出学期结束日期。')
-        elif any(origin+dt.timedelta(weeks=w-1)>semester_end for w in weeks):
-            raise BusinessError('timetable_weeks','指定教学周的该次课超出学期结束日期。')
+        else:
+            first_monday = semester_start - dt.timedelta(days=semester_start.weekday())
+            if any(not semester_start <= first_monday + dt.timedelta(weeks=w-1, days=weekday) <= semester_end
+                   for w in weeks):
+                raise BusinessError('timetable_weeks','指定教学周的该次课超出学期范围。')
     enabled=row.get('enabled',original.get('timetable_enabled',True) and (not old or old['status']!='cancelled'))
     if type(enabled) is not bool:
         raise BusinessError('validation','课表行启用状态必须明确。')
@@ -507,7 +510,9 @@ def timetable_week(core,c,p):
     week_number = None; is_recess = False; week_numbering = None
     if selected and all(selected['data'].get(k) for k in ('semester_start','semester_end','timezone')):
         config = validate_timetable_metadata(selected['data'], require_complete=True)
-        week_number, is_recess = _week_position(config, start)
+        first = _day(config['semester_start'])
+        day = max(start, first) if first <= start + dt.timedelta(days=6) else start
+        week_number, is_recess = _week_position(config, day)
         week_numbering = config['week_numbering']
     return {'week_start':start.isoformat(),'week_end':(start+dt.timedelta(days=6)).isoformat(),'timezone':core.store.meta(c,'settings')['timezone'],
             'week_number':week_number,'is_recess':is_recess,'week_numbering':week_numbering,

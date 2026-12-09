@@ -59,6 +59,78 @@ def test_semester_dialog_prepares_closes_keeps_followup_and_reopens(app,tmp_path
         dialog.close()
 
 
+def test_academic_preview_keeps_selections_through_revision_and_350_items(app,tmp_path,monkeypatch):
+    from management.gui_academic import AcademicDialog, QMessageBox
+    core = Core(tmp_path)
+    term = cmd(core,'create_academic_term',{'title':'First'})['result']['term']['id']
+    course = cmd(core,'create',{'type':'course','title':'Course','term_id':term})['result']['entity']
+    with core.store.connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        for index in range(350):
+            core._create(c, {'type':'task','title':f'Exercise {index:03d}','parent_id':course['id']}, 'bulk')
+        c.commit()
+    bridge = QueuedCoreBridge(core)
+    dialog = AcademicDialog(bridge,None,lambda:None)
+    prompts = []
+    def accept(*args):
+        prompts.append(args[2])
+        return QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(QMessageBox,'question',accept)
+    try:
+        wait(app,lambda:bridge.pending==0)
+        dialog.source.setCurrentIndex(dialog.source.findData(term))
+        wait(app,lambda:bridge.pending==0)
+        assert not dialog.apply.isEnabled() and '100 / 350' in dialog.info.text()
+        dialog.keep.item(2).setCheckState(Qt.CheckState.Checked)
+        selected = dialog.checked(dialog.keep)
+        cmd(core,'create',{'type':'task','title':'Unrelated external write'})
+        dialog.more.click()
+        wait(app,lambda:bridge.pending==0)
+        assert prompts and dialog.checked(dialog.keep) == selected
+        for _ in range(3):
+            dialog.more.click()
+            wait(app,lambda:bridge.pending==0)
+        assert dialog.keep.count()==350 and dialog.apply.isEnabled()
+        assert dialog.checked(dialog.keep)==selected
+    finally:
+        dialog.close()
+
+
+def test_term_edit_empty_delete_and_late_dialog_responses(app,tmp_path,monkeypatch):
+    from management.gui_academic import AcademicDialog, OriginalsDialog, LinksDialog, QMessageBox
+    core = Core(tmp_path)
+    term = cmd(core,'create_academic_term',{'title':'New'})['result']['term']['id']
+    bridge = QueuedCoreBridge(core)
+    dialog = AcademicDialog(bridge,None,lambda:None)
+    monkeypatch.setattr(QMessageBox,'question',lambda *_:QMessageBox.StandardButton.Yes)
+    try:
+        wait(app,lambda:bridge.pending==0)
+        dialog.period.setCurrentIndex(dialog.period.findData(term))
+        dialog.title.setText('Edited')
+        dialog.start.setText('2030-01-08')
+        dialog.end.setText('2030-04-10')
+        dialog.save_period.click()
+        wait(app,lambda:bridge.pending==0)
+        assert core.query('academic_terms')['items'][0]['title']=='Edited'
+        dialog.period.setCurrentIndex(dialog.period.findData(term))
+        dialog.delete_period.click()
+        wait(app,lambda:bridge.pending==0)
+        assert not core.query('academic_terms')['items']
+    finally:
+        dialog.close()
+    pending = ControlledBridge()
+    originals = OriginalsDialog(pending,None)
+    pending.deliver('original_review',{'items':[],'registered_count':1,'missing':['course/missing.pdf'],
+        'issues':[{'id':'a','version':1,'path':'course/missing.pdf','state':'missing'}]})
+    assert 'course/missing.pdf' in originals.files.item(0).text()
+    originals.refresh_selected()
+    originals.close()
+    pending.deliver('original_status',{})
+    links = LinksDialog(pending,'a',None)
+    links.close()
+    pending.deliver('entity_links',{})
+
+
 def test_undated_existing_node_keeps_source_and_has_edit_not_preparation(app):
     bridge=ControlledBridge();edits=[];page=WorkspacePage(bridge,on_edit=edits.append,on_create=lambda *_:None)
     old=entity('milestone','old','First week preparation requirement',{'source_text':'Synthetic lecture page 1','notes':'An existing requirement; date unknown'},'course')

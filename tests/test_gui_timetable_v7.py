@@ -39,11 +39,11 @@ def test_import_has_only_source_name_and_range_visible(app,cleanup):
 def test_import_snapshot_uses_settings_and_filters_recess_to_range(app,cleanup):
     bridge=ControlledBridge(); dialog=TimetableImportDialog(bridge,business_date='2030-01-07'); cleanup.append(dialog)
     bridge.deliver('settings',settings()); fill(dialog)
-    assert dialog.start.date()==QDate(2030,1,7)
-    assert '2030/01/07' in dialog.range_hint.text()
+    assert dialog.start.date()==QDate(2030,1,8)
+    assert '2030/01/08' in dialog.range_hint.text()
     dialog.organize(); write=bridge.commands[-1]
     assert write['name']=='create'
-    assert write['payload']['data']=={'semester_start':'2030-01-07','semester_end':'2030-04-14',
+    assert write['payload']['data']=={'semester_start':'2030-01-08','semester_end':'2030-04-14',
         'timezone':'Asia/Singapore','week_numbering':'teaching','recess_weeks':['2030-02-18']}
     assert write['options']['epoch']=='synthetic-epoch'
 
@@ -150,7 +150,8 @@ def test_real_import_owned_image_and_handoff_without_plan(app,cleanup,tmp_path,m
 def test_reused_container_preserves_own_snapshot_even_after_upload_failure(app,cleanup):
     bridge=ControlledBridge(); dialog=TimetableImportDialog(bridge,business_date='2030-01-07'); cleanup.append(dialog)
     bridge.deliver('settings',settings()); fill(dialog); dialog.organize()
-    original=table(); original['title']=dialog.title.text(); original['data'].update(week_numbering='calendar',recess_weeks=[])
+    original=table(); original['title']=dialog.title.text()
+    original['data'].update(semester_start='2030-01-08',week_numbering='calendar',recess_weeks=[])
     bridge.commands[-1]['callback']({'result':{'entity':original,'reused':True}})
     bridge.commands[-1]['error']({'code':'not_found','message':'原文件已移走'})
     dialog.set_source_path('D:/synthetic/retry.png'); dialog.organize()

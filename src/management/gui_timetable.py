@@ -407,7 +407,7 @@ class TimetableImportDialog(QDialog):
         self.start.dateChanged.connect(self.start_changed); self.start.calendarWidget().clicked.connect(self.start_changed)
         row.addWidget(self.start, 1); row.addWidget(label('至')); row.addWidget(self.end, 1); form.addRow('适用范围', dates)
         outer.addWidget(self.editor)
-        self.range_hint = label('起始周从周一开始。Recess 周和时区可在设置中调整。', 'Quiet'); outer.addWidget(self.range_hint)
+        self.range_hint = label('开始日期所在周为第 1 周。Recess 周和时区可在设置中调整。', 'Quiet'); outer.addWidget(self.range_hint)
         self.status = label('', 'Error'); self.status.hide(); outer.addWidget(self.status)
         bottom = QHBoxLayout(); bottom.addStretch(); bottom.addWidget(button('取消', self.close)); self.organize_button = button('整理课表', self.organize); self.organize_button.setObjectName('Primary'); bottom.addWidget(self.organize_button); outer.addLayout(bottom)
         self.capture = TimetableSourceCapture(bridge, parent=self, on_saved=self.source_saved)
@@ -427,9 +427,7 @@ class TimetableImportDialog(QDialog):
 
     def start_changed(self, value):
         if not self.start.chosen: return
-        normalized = QDate.fromString(monday(value.toString('yyyy-MM-dd')), 'yyyy-MM-dd')
-        if normalized != self.start.date(): self.start.setDate(normalized)
-        self.range_hint.setText('第 1 教学周从 ' + normalized.toString('yyyy/MM/dd') + '（周一）开始。Recess 周和时区使用设置。')
+        self.range_hint.setText('从 ' + value.toString('yyyy/MM/dd') + ' 起排课，所在周为第 1 周。下周一开始第 2 周。')
 
     def choose_source(self):
         if self.pending or self.uncertain_stage or not self.valid_epoch(): return
@@ -568,7 +566,7 @@ class TimetableManageDialog(QDialog):
         self.end_known = QCheckBox(self); self.end_known.hide()
         self.start = RequiredDateEdit(QDate.fromString(monday(self.business_date), 'yyyy-MM-dd'), '选择起始周')
         self.end = RequiredDateEdit(QDate.fromString(self.business_date, 'yyyy-MM-dd'), '选择结束日期')
-        for text, checkbox, editor in [('起始周周一', self.start_known, self.start), ('结束日期', self.end_known, self.end)]:
+        for text, checkbox, editor in [('开始日期', self.start_known, self.start), ('结束日期', self.end_known, self.end)]:
             metadata.addRow(text, editor)
             editor.dateChanged.connect(lambda value, checked=checkbox: checked.setChecked(True))
             editor.calendarWidget().clicked.connect(lambda value, checked=checkbox: checked.setChecked(True))
@@ -681,12 +679,11 @@ class TimetableManageDialog(QDialog):
         start = self.start.date().toString('yyyy-MM-dd') if self.start_known.isChecked() else None
         end = self.end.date().toString('yyyy-MM-dd') if self.end_known.isChecked() else None
         zone = self.timezone.currentText().strip() or None
-        if start and dt.date.fromisoformat(start).weekday() != 0: raise ValueError('第一教学周的起点必须是周一。')
         if start and end and end < start: raise ValueError('学期结束日期不能早于第一教学周。')
         if zone:
             try: ZoneInfo(zone)
             except (ZoneInfoNotFoundError, ValueError): raise ValueError('请填写有效时区，例如 Asia/Shanghai 或 Asia/Singapore。')
-        if require_dates and not (start and end and zone): raise ValueError('生成课程时段前，请先填写并确认学期首周周一、结束日期与时区。可以先上传课表，再通过讨论补充这些信息。')
+        if require_dates and not (start and end and zone): raise ValueError('生成课程时段前，请先填写并确认学期开始日期、结束日期与时区。可以先上传课表，再通过讨论补充这些信息。')
         return {'title': title, 'semester_start': start, 'semester_end': end, 'timezone': zone}
 
     def save_metadata(self, checked=False, after=None):

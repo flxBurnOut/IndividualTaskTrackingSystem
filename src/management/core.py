@@ -19,7 +19,8 @@ from .storage import Store, encode, new_id, now
 
 from . import academic_terms
 
-ACADEMIC_COMMANDS = ['create_academic_term','assign_academic_term','switch_academic_term','undo_academic_switch','mark_academic_cleanup']
+ACADEMIC_COMMANDS = ['create_academic_term', 'update_academic_term', 'delete_academic_term',
+                     'assign_academic_term', 'switch_academic_term', 'undo_academic_switch', 'mark_academic_cleanup']
 COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split_task", "attach_conversation", "correct_recovery_scope", "set_task_completion", "revise_plan", "delete_task", "restore_task", "apply_timetable", "set_recovery_task", "record_recovery_progress", "add_to_plan", "set_recurring_rule", "materialize_recurring", "add_source", "send_message", "submit_daily_review", "set_review_preferences", "attach_local_file", "create", "update", "move", "archive", "link", "unlink", "record_feedback", "create_plan",
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",

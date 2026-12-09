@@ -65,7 +65,7 @@ TYPES = {t["id"]: t for t in [
 
 # Additional typed evidence fields; no actual personal values are seeded.
 TYPES['course']['statuses'] = {**STATUSES, 'done':'已结课'}
-TYPES['course']['fields'] += [field('term','学期'),field('semester_start','第一教学周周一','date'),field('semester_end','学期结束日期','date')]
+TYPES['course']['fields'] += [field('term','学期'),field('semester_start','学期开始日期','date'),field('semester_end','学期结束日期','date')]
 TYPES['attempt']['parent_types'].append('assessment')
 TYPES['attempt']['fields'] += [field('performed', '已实际作答', 'boolean'), field('business_date', '作答日期', 'date'), field('mastery_verified', '已验证掌握', 'boolean'), field('resolved', '错误已解决', 'boolean')]
 for f in TYPES['assessment']['fields']:
@@ -94,7 +94,7 @@ TYPES['rule']['fields'] += [field('calendar_months_before', '提前日历月数'
 TYPES['file_reference'] = typ('file_reference', '本地文件', 'materials', [None, 'domain', 'project', 'course', 'activity', 'phase', 'task', 'goal'], [NOTE])
 
 TYPES['timetable'] = typ('timetable','学期课表','planning',[None],[
-    field('semester_start','第一教学周周一','date'),field('semester_end','学期结束日期','date'),
+    field('semester_start','学期开始日期','date'),field('semester_end','学期结束日期','date'),
     field('timezone','课表时区'),field('week_numbering','教学周计数','choice',options=['calendar','teaching']),
     field('recess_weeks','休息周周一日期','selection'),SOURCE,NOTE])
 

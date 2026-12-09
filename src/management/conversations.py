@@ -171,7 +171,7 @@ def _scope_facts(core, c, scope):
         return {'scope': scope, 'owner': owner, 'timetable': current,
                 'available_courses': [{'id': e['id'], 'title': e['title']} for e in courses[:100]],
                 'course_coverage_complete': len(courses) <= 100,
-                'guidance': 'Use apply_timetable only. Teaching week 1 starts on the explicit semester_start Monday. Read week_numbering and recess_weeks from this timetable snapshot: teaching skips recess weeks, calendar keeps calendar numbering. Recess weeks have no classes. Missing anchors or unclear teaching weeks remain unknown. Course matching is optional; never invent an owner ID.'}
+                'guidance': 'Use apply_timetable only. Teaching week 1 contains semester_start, which can be any weekday. Weeks begin on Monday. No class occurs before semester_start. Read week_numbering and recess_weeks from this timetable snapshot: teaching skips recess weeks, calendar keeps calendar numbering. Recess weeks have no classes. Missing anchors or unclear teaching weeks remain unknown. Course matching is optional; never invent an owner ID.'}
     if scope['kind'] not in {'course', 'object'}:
         return {'scope': scope}
     owner = core.store.get(c, scope['entity_id'])

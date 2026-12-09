@@ -38,6 +38,23 @@ class CoreTests(unittest.TestCase):
     def feedback(self, target, dimensions, **kwargs):
         return self.cmd("record_feedback", {"target_id": target["id"], "business_date": "2030-01-09", "dimensions": dimensions, "source_text": "Synthetic explicit response", **kwargs})["result"]["entity"]
 
+    def test_term_edit_membership_empty_delete_and_noncurrent_open_courses(self):
+        old = self.cmd('create_academic_term', {'title':'First','start':'2030-01-08','end':'2030-04-02'})['result']['term']
+        other = self.cmd('create_academic_term', {'title':'Second'})['result']['term']
+        course = self.create('course', 'Open course', term_id=old['id'])
+        self.cmd('update_academic_term', {'id':old['id'], 'title':'Updated', 'start':'2030-01-09'})
+        data = self.core.query('get',id=course['id'])['entity']['data']
+        self.assertEqual((data['term'], data['semester_start'], data['semester_end']), ('Updated','2030-01-09','2030-04-02'))
+        self.assert_command_error('academic_not_empty', 'delete_academic_term', {'id':old['id']})
+        self.assert_command_error('academic_duplicate', 'update_academic_term', {'id':old['id'],'title':'Second'})
+        self.assert_command_error('validation', 'update_academic_term', {'id':old['id'],'end':'2029-12-31'})
+        self.cmd('switch_academic_term', {'course_ids':[], 'target_term_id':other['id'],
+                 'preview_revision':self.core.query('state')['revision']})
+        self.assertEqual([e['id'] for e in self.core.query('list',type='course',term_scope='other_open')['items']], [course['id']])
+        self.cmd('delete_academic_term', {'id':other['id']})
+        self.assertIsNone(self.core.query('academic_terms')['current_id'])
+        self.assertEqual(len(self.core.query('academic_terms')['items']),1)
+
     def test_academic_switch_history_followup_and_undo(self):
         first=self.cmd('create_academic_term',{'title':'2030 S1'})['result']['term']['id']
         next_term=self.cmd('create_academic_term',{'title':'2030 S2'})['result']['term']['id']

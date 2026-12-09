@@ -176,8 +176,22 @@ def test_explicit_unknown_weeks_not_expanded_to_every_week(core):
     assert error.value.code=='timetable_weeks_unknown'
 
 
-def test_semester_requires_monday_valid_timezone_and_at_most_52_weeks(core):
-    for patch in ({'semester_start':'2030-01-08'},{'semester_end':'2031-01-06'},{'timezone':'Not/AZone'},{'semester_end':'2029-01-01'}):
+@pytest.mark.parametrize('numbering', ['calendar', 'teaching'])
+def test_partial_first_week_keeps_real_weekdays_and_bounds(core,numbering):
+    result = apply(core, semester_start='2030-01-08', week_numbering=numbering,
+        rows=[row('wed',weekday=2,teaching_weeks=[1]),row('mon',weekday=0,teaching_weeks=[2])])
+    events = {e['data']['timetable_row_key']:e['data'] for e in result['rows']}
+    assert occurs_on(events['wed'],'2030-01-09') and not occurs_on(events['mon'],'2030-01-07')
+    assert events['mon']['date']=='2030-01-14' and occurs_on(events['mon'],'2030-01-14')
+    view = core.query('timetable_week',timetable_id=result['entity']['id'],week_start='2030-01-07')
+    assert view['week_number']==1 and len(view['events'])==1
+    with pytest.raises(BusinessError, match='超出学期'):
+        apply(core,title='Earlier',semester_start='2030-01-08',week_numbering=numbering,
+              rows=[row(weekday=0,teaching_weeks=[1])])
+
+
+def test_semester_requires_valid_timezone_and_at_most_52_weeks(core):
+    for patch in ({'semester_start':'not-a-day'},{'semester_end':'2031-01-06'},{'timezone':'Not/AZone'},{'semester_end':'2029-01-01'}):
         with pytest.raises(BusinessError):apply(core,**patch)
     result=apply(core,semester_end='2031-01-05')
     assert result['entity']['data']['semester_end']=='2031-01-05'

@@ -850,7 +850,7 @@ class WorkspacePage(QWidget):
         directory_layout.addLayout(top)
         period_actions=QHBoxLayout()
         self.period_filter=QComboBox()
-        for text,value in (('当前学期','current'),('往期课程','history'),('全部学期','all'),('未分配学期','unassigned')):
+        for text,value in (('当前学期','current'),('其他学期未结课','other_open'),('往期课程','history'),('全部学期','all'),('未分配学期','unassigned')):
             self.period_filter.addItem(text,value)
         period_actions.addWidget(self.period_filter,1)
         period_actions.addWidget(make_button('学期管理',self.manage_terms))

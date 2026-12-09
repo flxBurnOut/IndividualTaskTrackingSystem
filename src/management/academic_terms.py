@@ -118,6 +118,10 @@ def scope_filter(c, scope=None, alias='entities', active_courses=False):
         return '1', []
     if scope == 'unassigned':
         rule, args = column+' NOT IN (SELECT entity_id FROM academic_members)', []
+    elif scope == 'other_open':
+        rule = (alias+".type='course' AND "+column+" IN (SELECT entity_id FROM academic_members WHERE term_id IS NOT ?) "
+                "AND "+column+" NOT IN (SELECT course_id FROM academic_closures)")
+        args = [Store.meta(c, 'current_academic_term')]
     elif scope == 'history':
         rule, args = column+' IN (SELECT course_id FROM academic_closures UNION SELECT am.entity_id FROM academic_members am JOIN entities t ON t.id=am.entity_id WHERE t.type=\'timetable\' AND am.term_id IN (SELECT term_id FROM academic_members WHERE entity_id IN (SELECT course_id FROM academic_closures)))', []
     else:
@@ -205,24 +209,55 @@ def preview(c,p):
             'unassigned_count':unknown,'next_offset':offset+len(items) if offset+len(items)<total else None}
 
 
+def _save_period(core, c, p, rid, previous=None):
+    values = {**(previous or {}), **p}
+    title = values.get('title')
+    if not isinstance(title, str) or not title.strip() or len(title) > 120:
+        raise BusinessError('validation', '请输入学期名称（最多 120 字）。')
+    title = title.strip()
+    start, end = values.get('start') or None, values.get('end') or None
+    if start or end:
+        try:
+            first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
+        except (ValueError, TypeError):
+            raise BusinessError('validation', '请用 YYYY-MM-DD 填写起止日期，或都留空。') from None
+        if last < first:
+            raise BusinessError('validation', '学期结束日期不能早于开始日期。')
+        start, end = first.isoformat(), last.isoformat()
+    identifier = previous['id'] if previous else new_id()
+    if c.execute('SELECT 1 FROM academic_terms WHERE title=? AND id<>?', (title, identifier)).fetchone():
+        raise BusinessError('academic_duplicate', '该学期名称已存在。')
+    if not previous:
+        c.execute('INSERT INTO academic_terms VALUES (?,?,?,?)', (identifier, title, start, end))
+    else:
+        c.execute('UPDATE academic_terms SET title=?,start=?,end=? WHERE id=?', (title, start, end, identifier))
+        period = term(c, identifier)
+        # Courses carry a copy for older readers. Timetables own their event range.
+        for row in c.execute("""SELECT e.* FROM entities e JOIN academic_members m ON m.entity_id=e.id
+                                WHERE m.term_id=? AND e.type='course'""", (identifier,)).fetchall():
+            old = core.store.entity(row)
+            updated = course_fields(old, period)
+            for field, key in (('semester_start','start'), ('semester_end','end')):
+                if not period[key] and previous[key] and old['data'].get(field) == previous[key]:
+                    updated['data'].pop(field)
+            if updated != old:
+                core._save(c, old, updated, rid, 'update_academic_term')
+    return {'term': term(c, identifier)}
+
+
 def command(core,c,name,p,rid):
     if name == 'create_academic_term':
-        title = p.get('title')
-        if not isinstance(title,str) or not title.strip() or len(title)>120:
-            raise BusinessError('validation','请输入学期名称（最多 120 字）。')
-        start,end=p.get('start') or None,p.get('end') or None
-        if start or end:
-            try:
-                first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
-            except (ValueError, TypeError):
-                raise BusinessError('validation','请用 YYYY-MM-DD 填写起止日期，或都留空。') from None
-            if first.weekday() != 0 or last < first:
-                raise BusinessError('validation','第一教学周从周一开始，结束日期须在该日或之后。')
-        if c.execute('SELECT 1 FROM academic_terms WHERE title=?',(title.strip(),)).fetchone():
-            raise BusinessError('academic_duplicate','该学期名称已存在。')
-        identifier=new_id()
-        c.execute('INSERT INTO academic_terms VALUES (?,?,?,?)',(identifier,title.strip(),start,end))
-        result={'term':term(c,identifier)}
+        result = _save_period(core, c, p, rid)
+    elif name == 'update_academic_term':
+        result = _save_period(core, c, p, rid, term(c, p.get('id')))
+    elif name == 'delete_academic_term':
+        identifier = term(c, p.get('id'))['id']
+        if c.execute('SELECT 1 FROM academic_members WHERE term_id=?', (identifier,)).fetchone():
+            raise BusinessError('academic_not_empty', '学期仍有课程或课表，请先调整归属。')
+        if Store.meta(c, 'current_academic_term') == identifier:
+            Store.set_meta(c, 'current_academic_term', None)
+        c.execute('DELETE FROM academic_terms WHERE id=?', (identifier,))
+        result = {'deleted': identifier}
     elif name == 'assign_academic_term':
         entity=core._versioned(c,p)
         if entity['type'] not in ('course','timetable') or 'term_id' not in p:
@@ -278,7 +313,9 @@ def command(core,c,name,p,rid):
         c.execute('DELETE FROM academic_followups WHERE switch_id=?',(latest['id'],))
         c.execute('DELETE FROM academic_closures WHERE switch_id=?',(latest['id'],))
         c.execute('UPDATE academic_switches SET undone=1 WHERE id=?',(latest['id'],))
-        Store.set_meta(c,'current_academic_term',latest['prior'])
-        result={'undone':latest['id'],'current_id':latest['prior']}
+        prior = c.execute('SELECT id FROM academic_terms WHERE id=?', (latest['prior'],)).fetchone()
+        current = prior[0] if prior else None
+        Store.set_meta(c,'current_academic_term',current)
+        result={'undone':latest['id'],'current_id':current}
     core.store.change(c,rid,name)
     return result

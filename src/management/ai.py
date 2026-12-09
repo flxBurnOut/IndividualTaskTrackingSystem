@@ -113,7 +113,7 @@ is not an adopted change. Continue the same discussion without re-creating adopt
 When material facts disagree, preserve the conflict and ask, never silently overwrite.
 assessment.data.weight is a percentage from 0 to 100, never a score or evidence of grades.
 Weekly event dates and recurrence boundaries require explicit source dates or the user's
-semester_start anchor (Monday of teaching week 1). No anchor means unknowns, not guessed
+semester_start anchor (the first day of classes, in teaching week 1). No anchor means unknowns, not guessed
 calendar dates. Always use schema fields/types supplied by the current application.
 For course material extraction, every new assessment, milestone, event, task, topic,
 or note belongs to the current course: event.data.owner_id=course id and no parent_id;
@@ -178,7 +178,7 @@ event_id=id, version=version, and original weekday is derived from data.date.
 Reuse existing row key/event_id/version on changes, never create a duplicate key for the
 same class. Each row needs title, weekday (Monday=0), start/end, and evidence. Dates,
 timezone and teaching weeks must come from the source or explicit user confirmation.
-semester_start is an explicit Monday; semester_end is an explicit inclusive last date.
+semester_start and semester_end are inclusive. Week 1 is the Monday–Sunday week containing semester_start.
 Respect week_numbering and recess_weeks from the current timetable's saved configuration.
 Use week_numbering='teaching' to exclude each explicitly configured recess Monday from
 teaching-week numbering; classes do not occur in recess weeks and the following week

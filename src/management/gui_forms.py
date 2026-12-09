@@ -406,8 +406,8 @@ class FieldEditor(QWidget):
 FORM_PROFILES = {
     'course': {'name':'课程', 'title':'课程名称', 'placeholder':'例如：工程数学',
         'intro':'先建立课程本身，再在课程中整理任务、课次和资料。课程可以独立存在，不需要放进另一个项目。',
-        'fields':['code','notes'], 'labels':{'code':'课程代码（可选）','notes':'课程说明','term':'学期名称','semester_start':'第一教学周的周一','semester_end':'学期结束日期'},
-        'hints':{'code':'例如课程编号；没有编号可以留空。','notes':'记录课程范围、平台或其他需要保留的说明。','term':'例如 2030 第一学期；未确认可留空。','semester_start':'用明确的第一教学周周一作为周次换算锚点；不知道时保持未填写，不自动猜测。','semester_end':'只填写已经明确的学期结束日期。'}},
+        'fields':['code','notes'], 'labels':{'code':'课程代码（可选）','notes':'课程说明','term':'学期名称','semester_start':'学期开始日期','semester_end':'学期结束日期'},
+        'hints':{'code':'例如课程编号；没有编号可以留空。','notes':'记录课程范围、平台或其他需要保留的说明。','term':'例如 2030 第一学期；未确认可留空。','semester_start':'填写实际开始日，所在周为第 1 周，周次按周一划分。日期未知时可留空。','semester_end':'只填写已经明确的学期结束日期。'}},
     'project': {'name':'项目', 'title':'项目名称', 'placeholder':'例如：完成课程展示作品',
         'intro':'项目围绕一个可验收的结果组织工作。先写目标，再逐步加入阶段、任务和资料。',
         'fields':['purpose','acceptance','due_date'], 'labels':{'purpose':'想达到什么结果','acceptance':'怎样算项目完成','due_date':'项目截止日期'},

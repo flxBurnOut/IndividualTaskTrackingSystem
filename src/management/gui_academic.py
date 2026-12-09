@@ -1,5 +1,6 @@
 """Semester preparation, closure preview and link browsing."""
 from PySide6.QtCore import Qt
+from shiboken6 import isValid
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QInputDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QTabWidget, QVBoxLayout, QWidget)
@@ -21,6 +22,7 @@ class AcademicDialog(QDialog):
         self.resize(660,660)
         self.generation=0
         self.ready_revision=None
+        self.kept_ids = set()
         self.last_switch=None
         self.saving=False
         self.closed=False
@@ -32,14 +34,20 @@ class AcademicDialog(QDialog):
         panel.addWidget(tabs,1)
         setup=QWidget()
         form=QFormLayout(setup)
+        self.period = QComboBox()
+        self.period.currentIndexChanged.connect(self.edit_period)
+        form.addRow('新建或编辑', self.period)
         self.title=QLineEdit()
         self.start=QLineEdit()
         self.end=QLineEdit()
         for widget in (self.start,self.end):widget.setPlaceholderText('YYYY-MM-DD，可留空')
-        form.addRow('新学期名称',self.title)
-        form.addRow('第一教学周周一',self.start)
+        form.addRow('学期名称',self.title)
+        form.addRow('学期开始日',self.start)
         form.addRow('学期结束日',self.end)
-        form.addRow(button('建立学期',self.create))
+        self.save_period = button('建立学期', self.create)
+        self.delete_period = button('删除空学期', self.remove_period)
+        self.delete_period.setEnabled(False)
+        form.addRow(self.save_period, self.delete_period)
         self.assign_to=QComboBox()
         form.addRow('课程或课表归属',self.assign_to)
         form.addRow(button('选择已有课程或课表并归入此学期',self.assign))
@@ -59,6 +67,7 @@ class AcademicDialog(QDialog):
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         self.keep=QListWidget()
+        self.keep.itemChanged.connect(self.keep_changed)
         layout.addWidget(QLabel('勾选仍需提醒的事项，其余旧待办留在课程历史'))
         layout.addWidget(self.keep,1)
         self.more=button('载入更多待办',self.next_page)
@@ -92,6 +101,15 @@ class AcademicDialog(QDialog):
 
     def loaded(self,result):
         if self.closed:return
+        self.period_revision, self.period_epoch = result['revision'], result['epoch']
+        self.periods = {row['id']:row for row in result['items']}
+        self.period.blockSignals(True)
+        self.period.clear()
+        self.period.addItem('新建学期', None)
+        for row in result['items']:
+            self.period.addItem(row['title'], row['id'])
+        self.period.blockSignals(False)
+        self.edit_period()
         self.last_switch=result['last_switch_id']
         self.undo.setEnabled(bool(self.last_switch))
         self.current.setText('当前学期 · '+next((s['title'] for s in result['items'] if s['id']==result['current_id']),'尚未选择'))
@@ -118,8 +136,36 @@ class AcademicDialog(QDialog):
             self.reload()
         self.bridge.command(name,payload,saved,self.error,**options)
 
+    def edit_period(self):
+        row = self.periods.get(self.period.currentData(), {})
+        self.title.setText(row.get('title', ''))
+        self.start.setText(row.get('start') or '')
+        self.end.setText(row.get('end') or '')
+        self.save_period.setText('保存修改' if row else '建立学期')
+        self.delete_period.setEnabled(bool(row))
+
     def create(self):
-        self.write('create_academic_term',{'title':self.title.text(),'start':self.start.text().strip(),'end':self.end.text().strip()})
+        payload = {'title':self.title.text(),'start':self.start.text().strip(),'end':self.end.text().strip()}
+        identifier = self.period.currentData()
+        if identifier:
+            self.write('update_academic_term', dict(payload, id=identifier),
+                       expected_revision=self.period_revision, epoch=self.period_epoch)
+        else:
+            self.write('create_academic_term', payload)
+
+    def remove_period(self):
+        identifier = self.period.currentData()
+        if identifier and QMessageBox.question(self, '删除空学期',
+                f'确认删除空学期「{self.period.currentText()}」？') == QMessageBox.StandardButton.Yes:
+            self.write('delete_academic_term', {'id':identifier},
+                       expected_revision=self.period_revision, epoch=self.period_epoch)
+
+    def keep_changed(self, item):
+        identifier = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            self.kept_ids.add(identifier)
+        else:
+            self.kept_ids.discard(identifier)
 
     def assign(self):
         if not self.assign_to.currentData():return
@@ -143,6 +189,7 @@ class AcademicDialog(QDialog):
 
     def load_courses(self,*_):
         self.generation+=1
+        self.kept_ids.clear()
         token=self.generation
         self.ready_revision=None
         self.apply.setEnabled(False)
@@ -170,23 +217,28 @@ class AcademicDialog(QDialog):
         self.more.setEnabled(False)
         def loaded(result):
             if self.closed or token!=self.generation:return
-            if offset and self.ready_revision!=result['revision']:
-                self.preview()
+            if offset and (self.ready_revision != result['revision'] or self.ready_epoch != result['epoch']):
+                self.ready_revision = None
+                self.apply.setEnabled(False)
+                self.message.setText('资料已更新，勾选已保留。请刷新预览后再确认。')
+                if QMessageBox.question(self, '结课清单已更新', '保留仍有效的勾选并刷新预览？') == QMessageBox.StandardButton.Yes:
+                    self.preview()
                 return
             self.ready_revision=result['revision']
             self.ready_epoch=result['epoch']
             course_titles = {row['id']:row['title'] for row in result['courses']}
             for row in result['items']:
-                self.item(self.keep,row,False,course_titles.get(row['course_id']))
+                self.item(self.keep,row,row['id'] in self.kept_ids,course_titles.get(row['course_id']))
             self.next_offset=result['next_offset']
             self.more.setVisible(self.next_offset is not None)
             self.more.setEnabled(True)
-            self.info.setText(f"待处理事项 {result['total']} 项，往期资料 {result['asset_count']} 份，其中跨范围引用 {result['shared_asset_count']} 份。另有 {result['unassigned_count']} 项课程或课表尚未分配学期。")
-            self.apply.setEnabled(not self.saving)
+            self.info.setText(f"待处理事项已显示 {self.keep.count()} / {result['total']} 项，往期资料 {result['asset_count']} 份，其中跨范围引用 {result['shared_asset_count']} 份。另有 {result['unassigned_count']} 项课程或课表尚未分配学期。")
+            self.message.setText('请载入剩余事项，核对全部跟进选择后再确认。' if self.next_offset is not None else '')
+            self.apply.setEnabled(not self.saving and self.next_offset is None)
         self.bridge.query('academic_preview',loaded,self.error,from_term_id=self.source.currentData(),course_ids=self.checked(self.courses),limit=100,offset=offset)
 
     def commit(self):
-        if self.ready_revision is None:return
+        if self.ready_revision is None or self.next_offset is not None:return
         ids=self.checked(self.courses)
         keep=self.checked(self.keep)
         target=self.target.currentText()
@@ -200,7 +252,19 @@ class AcademicDialog(QDialog):
             self.write('undo_academic_switch',{'switch_id':self.last_switch})
 
 
-class OriginalsDialog(QDialog):
+class _QueryDialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.closed = False
+        self.finished.connect(lambda *_: setattr(self, 'closed', True))
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        if event.isAccepted():
+            self.closed = True
+
+
+class OriginalsDialog(_QueryDialog):
     def __init__(self,bridge,parent):
         super().__init__(parent)
         self.setWindowTitle('原文件状态与对账')
@@ -222,14 +286,17 @@ class OriginalsDialog(QDialog):
         self.reload()
 
     def reload(self,force=False):
+        if self.closed or not isValid(self):return
         self.save.setEnabled(False)
         self.bridge.query('original_review',self.loaded,self.failed,force=force)
 
     def failed(self,error):
+        if self.closed or not isValid(self):return
         self.info.setText(error.get('message',str(error)))
         self.save.setEnabled(self.files.currentItem() is not None)
 
     def loaded(self,result):
+        if self.closed or not isValid(self):return
         self.files.clear()
         for row in result['items']:
             item=QListWidgetItem(row['path']+' · '+('已有相同内容' if row['duplicate_count'] else '独有内容'))
@@ -253,6 +320,7 @@ class OriginalsDialog(QDialog):
             self.reload()
             return
         def loaded(value):
+            if self.closed or not isValid(self) or not isValid(item):return
             item.setData(Qt.ItemDataRole.UserRole,value)
             label={'ok':'一致','missing':'原件缺失','modified':'已被外部修改'}[value['state']]
             item.setText(value['path']+' · '+label)
@@ -291,7 +359,7 @@ class OriginalsDialog(QDialog):
         self.bridge.command('register_original',{k:row[k] for k in ('path','sha256','owner_id')},lambda _:self.reload(),self.failed)
 
 
-class LinksDialog(QDialog):
+class LinksDialog(_QueryDialog):
     def __init__(self,bridge,identifier,parent):
         super().__init__(parent)
         self.setWindowTitle('关联记录')
@@ -311,11 +379,13 @@ class LinksDialog(QDialog):
     def load(self):
         self.more.setEnabled(False)
         def fail(error):
+            if self.closed or not isValid(self):return
             self.label.setText(error.get('message',str(error)))
             self.list.clear()
             self.offset,self.revision=0,None
             self.more.setEnabled(True)
         def done(result):
+            if self.closed or not isValid(self):return
             self.revision=result['links_revision']
             for row in result['items']:self.list.addItem(row['other_title']+' · '+row['kind'])
             self.label.setText(f"已显示 {self.list.count()} / {result['total']} 条关联")
