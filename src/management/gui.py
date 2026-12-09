@@ -194,7 +194,8 @@ class MainWindow(QMainWindow):
         self.bridge.activity.connect(self.activity_changed)
         self.type_map, self.capabilities = {}, {"types": []}
         self.section = "dashboard"
-        self.change_cursor = 0
+        self.change_cursor = None
+        self.change_epoch = None
         self.poll_pending = self.closed = self.close_requested = False
         self._stopping_workers = False
         self._close_timer = QTimer(self)
@@ -447,6 +448,11 @@ class MainWindow(QMainWindow):
 
     def load_capabilities(self):
         def loaded(result):
+            # Capture the boundary before the first page reads. A write during
+            # loading must still be visible to the first poll.
+            if self.change_cursor is None:
+                self.change_cursor = result.get("change_cursor", 0)
+                self.change_epoch = result.get("epoch", self.bridge.epoch)
             self.capabilities = result
             values = result.get("types", [])
             self.type_map = {value["id"]: value for value in values} if isinstance(values, list) else values
@@ -785,7 +791,7 @@ class MainWindow(QMainWindow):
         dialog.open()
 
     def poll_changes(self):
-        if self.closed or self.poll_pending or not self.type_map:
+        if self.closed or self.poll_pending or not self.type_map or self.change_cursor is None:
             return
         calendar_day, minute = clock_snapshot(self._business_timezone)
         clock_changed = minute != self._clock_minute
@@ -800,6 +806,7 @@ class MainWindow(QMainWindow):
         def loaded(result):
             self.poll_pending = False
             self.change_cursor = result.get("cursor", self.change_cursor)
+            self.change_epoch = result.get("epoch", self.bridge.epoch)
             if result.get("items") or result.get("reset_required") or clock_changed and self.section in {"dashboard", "today", "tasks"}:
                 if result.get("reset_required") or any(item.get("action")=="settings" for item in result.get("items",[])):
                     self.load_display_preferences()
@@ -808,7 +815,8 @@ class MainWindow(QMainWindow):
         def failed(error):
             self.poll_pending = False
             self.show_error(error)
-        self.bridge.query("changes", loaded, failed, after=self.change_cursor, epoch=self.bridge.epoch, limit=100)
+        self.bridge.query("changes", loaded, failed, after=self.change_cursor,
+                          epoch=getattr(self, "change_epoch", self.bridge.epoch), limit=100)
 
     def _close_owned_dialogs(self):
         """Let each owned editor decide whether its work can be discarded.

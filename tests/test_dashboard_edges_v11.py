@@ -163,6 +163,50 @@ def test_past_warning_newest_request_wins_and_collapsing_invalidates(app):
     finally:page.close();page.deleteLater();app.processEvents()
 
 
+def test_startup_cursor_skips_history_and_keeps_concurrent_change_and_epoch_reset(tmp_path, monkeypatch):
+    core = Core(tmp_path)
+    with core.store.connect() as c:
+        c.executemany("INSERT INTO changes(revision,action,request_id,created_at) VALUES (1,'history',?,'2030-01-02')",
+                      ((str(i),) for i in range(10000)))
+        c.commit()
+    state = core.query('state')
+    assert state['change_cursor'] == 10000
+    bridge = ControlledBridge()
+    refreshes = []
+    day = QDate(2030, 1, 2)
+    monkeypatch.setattr('management.gui.clock_snapshot', lambda zone: (day, 100))
+    host = SimpleNamespace(bridge=bridge, change_cursor=None, change_epoch=None,
+        closed=False, poll_pending=False, type_map={}, _business_timezone=None,
+        _calendar_day=day, _clock_minute=100, section='dashboard',
+        create_menu=SimpleNamespace(clear=lambda: None, addAction=lambda *_: None),
+        workspace_page=SimpleNamespace(set_types=lambda *_: None),
+        connection_label=SimpleNamespace(setText=lambda *_: None),
+        refresh=lambda: refreshes.append('refresh'), refresh_assistant_activity=lambda: None,
+        load_display_preferences=lambda: None, show_error=pytest.fail)
+    MainWindow.load_capabilities(host)
+    initial = core.query('capabilities')
+    create(core, 'task', 'Created while the first page loads')
+    bridge.deliver('capabilities', initial)
+    assert host.change_cursor == 10000
+
+    def poll():
+        MainWindow.poll_changes(host)
+        request = bridge.take('changes')
+        result = core.query('changes', **request['params'])
+        request['callback'](result)
+        return result
+
+    assert len(poll()['items']) == 1
+    assert not poll()['items'] and len(refreshes) == 2
+    with core.store.connect() as c:
+        core.store.set_meta(c, 'epoch', 'restored')
+        c.execute('DELETE FROM changes WHERE seq > 10')
+        c.commit()
+    bridge.epoch = 'restored'
+    assert poll()['reset_required'] and host.change_cursor == 10
+    assert not poll()['reset_required'] and len(refreshes) == 3
+
+
 @pytest.mark.parametrize('section', ['dashboard', 'tasks'])
 def test_dashboard_refreshes_on_clock_minute_without_business_changes(app,monkeypatch,section):
     import management.gui as gui

@@ -182,8 +182,14 @@ class Core:
             c.execute("BEGIN")
             state = self.store.state(c)
             result = self._query(c, name, p)
+            if name in {"state", "capabilities"}:
+                result["change_cursor"] = self._last_change(c)
             c.rollback()
             return {**result, **state}
+
+    @staticmethod
+    def _last_change(c):
+        return c.execute("SELECT coalesce(max(seq), 0) FROM changes").fetchone()[0]
 
     def _query(self, c, name, p):
         if name == 'original_review':
@@ -323,10 +329,12 @@ class Core:
             return {'entity':entity,'children':children['items'],'children_total':children['total'],'history':history,
                     'links':links['items'],'links_total':links['total'],'links_next_offset':links['next_offset'],'links_revision':links['links_revision']}
         if name == "changes":
+            if p.get("epoch") and p["epoch"] != self.store.meta(c, "epoch"):
+                return {"items": [], "cursor": self._last_change(c), "reset_required": True}
             after = max(0, int(p.get("after", 0)))
             limit = max(1, min(500, int(p.get("limit", 100))))
             items = [dict(r) for r in c.execute("SELECT seq,revision,entity_id,action,created_at FROM changes WHERE seq>? ORDER BY seq LIMIT ?", (after, limit))]
-            return {"items": items, "cursor": items[-1]["seq"] if items else after, "reset_required": bool(p.get("epoch") and p["epoch"] != self.store.meta(c, "epoch"))}
+            return {"items": items, "cursor": items[-1]["seq"] if items else after, "reset_required": False}
         if name == 'operation':
             row = c.execute('SELECT * FROM io_operations WHERE request_id=?', (p['request_id'],)).fetchone()
             if not row:
