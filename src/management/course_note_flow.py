@@ -11,6 +11,7 @@ from .skill_workflows import COURSE_NOTES, is_note_followup
 SCOPES = {'course', 'object', 'general'}
 VIEW_ONLY = re.compile(
     r'(?:不要|不用|不必|先不|无需|别|不需要)\s*(?:帮我)?(?:保存|归档|入库|落库|建(?:立)?(?:候选|记录))'
+    r'(?!\s*(?:这份|那份)?(?:旧|老版|上一版|原来的|上次的|之前的|先前的))'
     r'|(?:只|仅)\s*(?:在(?:这里|聊天|对话)(?:里|中)?|发在(?:这里|聊天|对话))'
 )
 
@@ -55,6 +56,11 @@ def _lookup_note(core, c, scope, identifier):
     return note
 
 
+def note_target(core, c, scope, identifier):
+    note = _lookup_note(core, c, scope, identifier)
+    return {'id':note['id'], 'version':note['version'], 'title':note['title'], 'reader':'read_context_item'}
+
+
 def prepare(core, c, scope, payload, previous):
     """Carry a target only for an adjacent, recognizable revision or continuation."""
     text = payload['text'].strip()
@@ -68,9 +74,7 @@ def prepare(core, c, scope, payload, previous):
         target_id = (previous['result'].get('adopted_note_id')
                      or previous['input']['note_workflow'].get('target', {}).get('id'))
     if target_id is not None:
-        note = _lookup_note(core, c, scope, target_id)
-        workflow['target'] = {'id': note['id'], 'version': note['version'],
-                              'title': note['title'], 'reader': 'read_context_item'}
+        workflow['target'] = note_target(core, c, scope, target_id)
     if previous and previous['status'] in {'completed', 'awaiting_review'}:
         count = previous['result'].get('actions_total', len(previous['result'].get('actions', [])))
         old_target = previous['input']['note_workflow'].get('target')

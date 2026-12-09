@@ -9,9 +9,18 @@ CATALOG = {COURSE_NOTES: {'title': '整理课件笔记', 'version': 4, 'path': '
 
 _NOTE_NOUN = r'(?:这份|这篇|课程|课件|学习)?\s*笔记'
 _NOTE_REQUEST = re.compile(
-    rf'(?:整理|生成|制作|写|更新|修订|修改|续写|改写|补全)\s*[^，。！？\n]{{0,18}}{_NOTE_NOUN}'
-    r'|(?:课程|课件|学习)笔记\s*(?:整理|更新|修订|续写|改写)'
+    rf'(?:整理|生成|制作|写|更新|修订|修改|续写|改写|补全)(?!完|好|了)\s*[^，。！？\n]{{0,18}}{_NOTE_NOUN}'
+    r'|(?:课程|课件|学习)笔记\s*(?:整理|更新|修订|续写|改写)(?!完|好|了)'
     r'|\b(?:course|lecture|study) notes\b', re.I)
+_NOTE_PROGRESS = re.compile(
+    r'(?:已(?:经)?|刚(?:刚)?|完成了?)\s*(?:整理|写|修订|修改|更新).{0,16}笔记'
+    r'|笔记.{0,12}(?:写完|整理完|整理好|完成了|已完成|做好了|写好了|的任务)'
+    r'|(?:写完|整理完|整理好|写好|做完)了?.{0,16}笔记'
+    r'|\b(?:finished|completed|done with)\b.{0,36}\b(?:course|lecture|study) notes\b', re.I)
+_FEEDBACK = re.compile(r'(?:记录|登记|提交|更新|填写)(?:一下|今天的|学习)?(?:进度|反馈|完成情况)'
+                       r'|标(?:记)?(?:成|为|一下)?(?:已)?完成|(?:帮我|请)?打卡')
+_QUESTION = re.compile(r'为什么|为何|怎么理解|什么意思|如何理解|能否解释|讲解一下|解释一下|[?？]\s*$')
+_REVISION = re.compile(r'请.{0,8}(?:整理|改|写|补|更新)|帮我.{0,8}(?:整理|改|写|补|更新)|修订|续写|改写|补全|写进|补进')
 _NOTE_EXIT = re.compile(
     rf'(?:退出|关闭|停止|暂停)\s*(?:课程)?笔记(?:模式|整理)?'
     rf'|(?:不是(?:要)?|不需要|不要|不用|先别|先不|别|无需)\s*(?:再)?'
@@ -35,17 +44,31 @@ def explicitly_leave_notes(text):
     return isinstance(text, str) and bool(_NOTE_EXIT.search(text.strip()[:1600]))
 
 
+def note_question(text):
+    if _FEEDBACK.search(text):
+        return False
+    return explicitly_leave_notes(text) or bool(_QUESTION.search(text) and not _REVISION.search(text))
+
+
 def select_skill(payload, *, previous_skill=None):
     explicit = payload.get('skill_id')
     if explicit is not None and (not isinstance(explicit, str) or explicit not in CATALOG):
         raise BusinessError('unknown_skill', '此笔记技能尚未安装，请选择软件提供的技能。')
     text = payload.get('text')
     text = text.strip()[:1600] if isinstance(text, str) else ''
-    if explicitly_leave_notes(text):
+    if explicitly_leave_notes(text) or (payload.get('note_id') is not None and note_question(text)):
         return None
-    if explicit or _NOTE_REQUEST.search(text):
-        return explicit or COURSE_NOTES
-    if previous_skill == COURSE_NOTES and is_note_followup(text):
+    if _FEEDBACK.search(text):
+        return None
+    # A report about an earlier chapter can precede a new request in the same turn.
+    clauses = re.split(r'[，。！？；,;!?\n]', text)
+    if any(_NOTE_REQUEST.search(part) and not _NOTE_PROGRESS.search(part) for part in clauses):
+        return COURSE_NOTES
+    if _NOTE_PROGRESS.search(text):
+        return None
+    if explicit:
+        return explicit
+    if (previous_skill == COURSE_NOTES or payload.get('note_id') is not None) and is_note_followup(text):
         return COURSE_NOTES
     return None
 

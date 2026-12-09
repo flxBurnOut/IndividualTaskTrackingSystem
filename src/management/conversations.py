@@ -216,7 +216,7 @@ def send(core, c, p, rid, prepared=None):
     if not isinstance(p, dict) or set(p) - {'scope', 'text', 'source_ids', 'skill_id', 'request_plan', 'use_codex_session_permissions', 'note_id'}:
         raise BusinessError('validation', '讨论只接受范围、消息、已登记资料编号和已安装技能。')
     scope = _scope(c, p.get('scope'))
-    from .skill_workflows import COURSE_NOTES, select_skill, skill_context
+    from .skill_workflows import COURSE_NOTES, select_skill, skill_context, note_question
     from . import course_note_flow
     if type(p.get('request_plan',False)) is not bool or p.get('request_plan') and scope['kind']!='daily_plan':
         raise BusinessError('validation','生成计划需要明确的每日计划范围。')
@@ -233,10 +233,17 @@ def send(core, c, p, rid, prepared=None):
     selected_skill = select_skill(p, previous_skill=COURSE_NOTES if prior_note else None)
     if scope['kind'] not in course_note_flow.SCOPES:
         selected_skill = None
-    if 'note_id' in p and scope['kind'] not in {'course', 'object'}:
+    if p.get('note_id') is not None and scope['kind'] not in {'course', 'object'}:
         raise BusinessError('note_scope', '请从笔记详情进入所属事项后再修订笔记。')
+    from .plan_assistance import requested_day
+    planning_day = requested_day(text, scope, core.today(c), p.get('request_plan', False))
+    if planning_day and selected_skill == COURSE_NOTES:
+        raise BusinessError('workflow_conflict', '请将整理笔记和生成或调整每日计划分两条消息发送，便于分别核对和保存。')
     note_workflow = (course_note_flow.prepare(core, c, scope, p, prior_note)
                      if selected_skill == COURSE_NOTES else None)
+    reference = None
+    if note_workflow is None and p.get('note_id') is not None:
+        reference = course_note_flow.note_target(core, c, scope, p['note_id'])
     requested = source_ids if 'source_ids' in p else conversation['source_ids'] if conversation else []
     prepared = prepared or {}
     source_versions = prepared.get('source_versions', {})
@@ -278,9 +285,9 @@ def send(core, c, p, rid, prepared=None):
         value['use_codex_session_permissions'] = p['use_codex_session_permissions']
     if note_workflow is not None:
         value['note_workflow'] = note_workflow
-        target = note_workflow.get('target')
-        if target and target['id'] not in value['context_ids']:
-            value['context_ids'].append(target['id'])
+    target = note_workflow.get('target') if note_workflow else reference
+    if target and target['id'] not in value['context_ids']:
+        value['context_ids'].append(target['id'])
     value['previous_operation'] = prior_operation
     value['ai_config'] = dict(core.store.meta(c,'settings').get('ai',{}))
     if conversation['provider_thread_id']:
@@ -298,13 +305,15 @@ def send(core, c, p, rid, prepared=None):
             value['provider_contract'] = binding['provider_contract'] or 'background_json_v1'
     if scope.get('date'):
         value['date'] = scope['date']
-    from .plan_assistance import requested_day
-    planning_day=requested_day(text,scope,core.today(c),p.get('request_plan',False))
     if planning_day:value.update(plan_requested=True,date=planning_day)
     job = core.create_job(c, 'create_job', {'kind': 'ai', 'input': value}, rid)
     value = job['input']
     if scope.get('entity_id'):
         value['scope_title']=core.store.get(c,scope['entity_id'])['title']
+    if reference:
+        value['context']['reference_note'] = reference
+        if note_question(text):
+            value['allowed_commands'] = []
     if selected_skill:
         selected=skill_context(selected_skill)
         value['context']['selected_skill'] = {'id':selected['id'],'version':selected['version'],

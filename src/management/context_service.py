@@ -654,7 +654,7 @@ def checkpoint(core,c,op,p):
         from .ai import validate_proposal
         allowed=None
         if op['job_id']:allowed=set(json.loads(core._job(c,op['job_id'])['input'])['allowed_commands'])
-        batch=validate_proposal({'summary':'batch','sources':[],'unknowns':[],'actions':result['actions']},**({'allowed_commands':allowed} if allowed else {}))
+        batch=validate_proposal({'summary':'batch','sources':[],'unknowns':[],'actions':result['actions']},**({'allowed_commands':allowed} if allowed is not None else {}))
         for identifier in result.get('replace_actions',[]):
             if type(identifier) is not int:raise BusinessError('checkpoint_actions','候选行编号无效。')
             if not c.execute('DELETE FROM context_actions WHERE operation_id=? AND seq=?',(op['id'],identifier)).rowcount:

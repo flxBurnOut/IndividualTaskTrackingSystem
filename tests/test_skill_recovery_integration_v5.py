@@ -209,6 +209,69 @@ def test_note_exit_and_discussion_only_never_add_save_candidate(tmp_path):
     assert select_skill({'text':'只讲这个公式','skill_id':'course-notes'}) is None
 
 
+@pytest.mark.parametrize('text', [
+    '我已经整理完课程笔记了，帮我标记完成',
+    '今天写完了课程笔记，帮我记录反馈',
+    '课件笔记整理好了，记一下进度',
+    '把整理笔记的任务标为完成',
+    '课程笔记整理完成了',
+    'I finished writing my lecture notes.',
+])
+def test_note_progress_remains_available_for_feedback(tmp_path,text):
+    core = Core(tmp_path)
+    cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
+    value = _send_note(core, {'kind':'general'}, text, note_id=None)['job']['input']
+    assert 'selected_skill' not in value['context'] and 'note_workflow' not in value
+    assert {'set_task_completion','record_feedback'} <= set(value['allowed_commands'])
+
+
+def test_note_progress_can_request_plan_but_two_explicit_workflows_need_separate_turns(tmp_path):
+    core = Core(tmp_path)
+    scope = {'kind':'general'}
+    cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
+    before = core.query('state')
+    with pytest.raises(BusinessError,match='分两条'):
+        _send_note(core,scope,'整理课程笔记，同时安排今天的学习计划')
+    assert core.query('state') == before and not core.query('jobs')['items']
+    plan = _send_note(core,scope,'今天写完了笔记，调整一下明天的计划',note_id=None)['job']['input']
+    assert plan['plan_requested'] and plan['allowed_commands']==['create_plan']
+    assert 'note_workflow' not in plan and 'selected_skill' not in plan['context']
+
+
+@pytest.mark.parametrize('text', [
+    '不要保存旧版草稿，重新整理一份笔记',
+    '请整理课程笔记，不要保存旧草稿',
+    '我整理完了第一章笔记，请整理第二章的课程笔记',
+    '课件已经上传了请帮我整理笔记，不要保存上次的草稿',
+])
+def test_excluding_an_old_draft_keeps_the_new_note_saveable(tmp_path,text):
+    core = Core(tmp_path)
+    cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
+    value = _send_note(core,{'kind':'general'},text,source_ids=[])['job']['input']
+    assert not value['note_workflow']['discussion_only']
+    assert value['allowed_commands']==['create','update']
+
+
+@pytest.mark.parametrize('text', ['只解释这个公式', '这份笔记里的速度为什么是负的？'])
+def test_question_retains_scoped_note_without_write_commands(tmp_path,text):
+    core = Core(tmp_path)
+    owner = create(core)
+    note = create(core,'note',parent_id=owner['id'],data={'content':'Negative velocity'})
+    cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
+    scope = {'kind':'course','entity_id':owner['id']}
+    sent = _send_note(core,scope,text,skill_id='course-notes',note_id=note['id'])
+    value = sent['job']['input']
+    assert value['context']['reference_note']['id']==note['id']
+    assert 'selected_skill' not in value['context'] and value['allowed_commands']==[]
+    job = _simulate_claim(core,sent)
+    assert item(core,job,note['id'])['data']['content']=='Negative velocity'
+    with pytest.raises(AIError):
+        core.query('checkpoint_context',operation_id=value['context_operation_id'],
+                   result={'actions':[_create_note(owner, 'Unrequested note')]})
+    _submit(core,sent['conversation'],job,[],summary='Direction determines the sign.')
+    assert core.query('list',type='note')['total']==1
+
+
 def test_explicit_saved_note_target_and_boundary_in_write_validation(tmp_path):
     core=Core(tmp_path/'data');owner=create(core);other=create(core,title='Another course')
     a=create(core,'note',parent_id=owner['id'],data={'content':'original'})
