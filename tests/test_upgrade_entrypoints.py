@@ -9,6 +9,50 @@ from management import installation_state as selection
 from management.runtime import OwnerLock
 
 
+def test_shortcut_refresh_follows_selected_release_and_never_guesses(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    from management.portable_install import activate
+
+    if os.name != 'nt':
+        pytest.skip('Requires Windows Script Host')
+    root = tmp_path / '便携 应用'
+    data = root / 'data'
+    data.mkdir(parents=True)
+    database = data / 'database.sqlite3'
+    database.touch()
+    script = root / 'tools' / 'refresh_shortcuts.vbs'
+    script.parent.mkdir()
+    shutil.copyfile(Path(__file__).resolve().parents[1] / 'tools' / script.name, script)
+
+    def preview():
+        return subprocess.run(['cscript.exe', '//Nologo', '//U', str(script), '/preview'],
+                              capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+
+    apps = []
+    for version in ('1.4.2', '1.5.2', '1.6.0'):
+        exe = root / 'release' / ('PersonalManagement-' + version) / 'app' / 'PersonalManagement.exe'
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        exe.with_name('PersonalManagementService.exe').touch()
+        apps.append(exe)
+    pointer = root / 'release' / 'active-runtime.txt'
+    assert preview().returncode == 2
+    for exe in apps[1:]:
+        activate(root, exe)
+        before = pointer.read_bytes()
+        result = preview()
+        assert result.returncode == 0
+        assert result.stdout.decode('utf-16-le').strip() == f'"{exe}" --install-shortcuts --data-dir "{data}"'
+        assert pointer.read_bytes() == before
+    database.unlink()
+    assert preview().returncode == 2
+    database.touch()
+    pointer.write_text(r'..\other\PersonalManagement.exe', encoding='ascii')
+    assert preview().returncode == 2
+
+
 def test_registered_installer_selection_only_applies_to_its_executable(tmp_path, monkeypatch):
     application = tmp_path / 'app'
     custom = tmp_path / '个人资料'

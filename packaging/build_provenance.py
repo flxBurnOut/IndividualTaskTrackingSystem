@@ -16,7 +16,8 @@ def input_files(root, version):
     suffixes={'.py','.md','.spec','.iss','.vbs','.png','.ico','.json','.txt','.toml','.ps1','.html','.css','.svg'}
     files={p for directory in roots for p in (root/directory).rglob('*') if p.is_file() and p.suffix.lower() in suffixes
            and '__pycache__' not in p.parts and '.pytest_cache' not in p.parts and not p.is_symlink()}
-    for name in ('pyproject.toml','启动个人事务管理.vbs','tools/prepare_codex_workspace.py','docs/使用说明.md','docs/新手引导.md',f'docs/发布说明_{version}.md','AGENTS.md'):
+    for name in ('pyproject.toml','启动个人事务管理.vbs','tools/prepare_codex_workspace.py',
+                 'tools/refresh_shortcuts.vbs','docs/使用说明.md','docs/新手引导.md',f'docs/发布说明_{version}.md','AGENTS.md'):
         if (root/name).is_file():files.add(root/name)
     return sorted(files)
 

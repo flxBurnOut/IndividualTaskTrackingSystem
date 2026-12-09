@@ -53,6 +53,7 @@
 !/tools/
 /tools/*
 !/tools/prepare_codex_workspace.py
+!/tools/refresh_shortcuts.vbs
 !/packaging/entry.py
 !/packaging/personal_management.spec
 !/packaging/render_icon.py
