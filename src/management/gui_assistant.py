@@ -113,6 +113,9 @@ class AssistanceDialog(QDialog):
         self.desktop_connection_retry=button('连接 Codex',self.retry_desktop_connection);self.desktop_connection_retry.hide();layout.addWidget(self.desktop_connection_retry,alignment=Qt.AlignmentFlag.AlignLeft)
         self.connect_button=button('连接 Codex',self.open_settings);self.connect_button.setObjectName('Primary');self.connect_button.hide();layout.addWidget(self.connect_button,alignment=Qt.AlignmentFlag.AlignLeft)
         self.repair_button=button('恢复原会话关联',self.repair_conversation);self.repair_button.hide();layout.addWidget(self.repair_button,alignment=Qt.AlignmentFlag.AlignLeft)
+        self.reset_delivery_button = button('未找到对应会话，解除占用', self.reset_delivery)
+        self.reset_delivery_button.hide()
+        layout.addWidget(self.reset_delivery_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.resume_button=button('从已保存进度继续',self.resume_operation);self.resume_button.hide();layout.addWidget(self.resume_button,alignment=Qt.AlignmentFlag.AlignLeft)
         composer=QFrame();composer.setObjectName('ChatComposer');composer_layout=QVBoxLayout(composer);composer_layout.setContentsMargins(12,10,12,10)
         self.chips=QWidget();self.chip_layout=QHBoxLayout(self.chips);self.chip_layout.setContentsMargins(0,0,0,0);self.chip_scroll=QScrollArea();self.chip_scroll.setWidgetResizable(True);self.chip_scroll.setFrameShape(QFrame.Shape.NoFrame);self.chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);self.chip_scroll.setWidget(self.chips);composer_layout.addWidget(self.chip_scroll)
@@ -261,6 +264,33 @@ class AssistanceDialog(QDialog):
         payload={'id':identifier}
         if self.uses_desktop_queue():payload['use_codex_session_permissions']=True
         self.bridge.command('resume_context_operation',payload,saved,failed,epoch=self.epoch)
+
+    def reset_delivery(self):
+        from PySide6.QtWidgets import QMessageBox
+        if self.closed or self.mutating or not self.conversation or self.active_job_id:
+            return
+        conversation = self.conversation
+        job_id = conversation.get('reset_delivery_job_id')
+        if not job_id:
+            return
+        answer = QMessageBox.question(self, '解除讨论占用',
+            '请先在 Codex 核对是否已有对应会话。确认没有可关联的会话后，可解除本地占用。原消息会保留，下一条消息将建立新会话。')
+        if answer != QMessageBox.StandardButton.Yes or self.closed:
+            return
+        self.mutating = True
+        self.update_controls()
+        def finished(error=None):
+            if self.closed:
+                return
+            self.mutating = False
+            if error:
+                self.error(error)
+            else:
+                self.status.setText('已解除占用，原消息已保留。可以继续发送。')
+            self.poll(force=True)
+        self.bridge.command('reset_conversation_delivery', {'conversation_id':conversation['id'],
+            'version':conversation['version'], 'job_id':job_id, 'confirm':True},
+            lambda _:finished(), finished, epoch=self.epoch)
 
     def repair_conversation(self):
         if self.closed or not self.conversation or self.active_job_id or self.mutating:return
@@ -574,6 +604,7 @@ class AssistanceDialog(QDialog):
                 elif self.active_progress.get('job_id')!=self.active_job_id:self.active_progress={}
                 self.latest_progress=result.get('latest_progress') or conversation.get('latest_progress') or {}
                 self.repair_button.setVisible(bool(self.conversation and not self.active_job_id and self.latest_progress.get('status')=='failed'))
+                self.reset_delivery_button.setVisible(bool(conversation.get('reset_delivery_job_id') and not self.active_job_id))
                 self.resume_button.setVisible(bool(not self.active_job_id and self.latest_progress.get('resumable_context') and self.latest_progress.get('status') in {'failed','cancelled'}))
                 if not self.auto_focus_job and not self.outgoing and conversation.get('provider_thread_id'):self.focused_thread_ids.add(conversation['provider_thread_id'])
                 for source in conversation.get('sources',[]):self.source_meta[source['id']]=source

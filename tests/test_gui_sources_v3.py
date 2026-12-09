@@ -251,6 +251,31 @@ def test_recurring_candidate_update_does_not_invent_omitted_existing_settings(ap
     finally:dialog.close()
 
 
+def test_confirmed_unbound_reset_is_limited_to_the_displayed_job(app,monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    bridge = ControlledBridge()
+    dialog = AssistanceDialog(bridge)
+    try:
+        bridge.deliver('settings',{'settings':{'ai':{'enabled':True}}})
+        result = conversation_result()
+        result['conversation'].update(version=3,reset_delivery_job_id='lost-creation')
+        result['latest_progress']={'job_id':'lost-creation','status':'failed'}
+        bridge.deliver('conversation',result)
+        assert not dialog.reset_delivery_button.isHidden()
+        monkeypatch.setattr(QMessageBox,'question',lambda *_:QMessageBox.StandardButton.No)
+        dialog.reset_delivery_button.click()
+        assert bridge.commands==[]
+        monkeypatch.setattr(QMessageBox,'question',lambda *_:QMessageBox.StandardButton.Yes)
+        dialog.reset_delivery_button.click()
+        assert bridge.commands[-1]['name']=='reset_conversation_delivery'
+        assert bridge.commands[-1]['payload']=={'conversation_id':'conversation-a','version':3,
+                                               'job_id':'lost-creation','confirm':True}
+        bridge.commands[-1]['callback']({})
+        assert not dialog.mutating
+    finally:
+        dialog.close()
+
+
 def test_notes_shortcut_does_not_lock_later_discussion_into_skill(app):
     bridge=ControlledBridge();dialog=AssistanceDialog(bridge,intent='course_notes')
     try:

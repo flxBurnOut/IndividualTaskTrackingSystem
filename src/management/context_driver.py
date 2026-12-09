@@ -59,6 +59,8 @@ def requeue(core,c,job,*,provider=None,error=None,restart=False):
     row=c.execute('SELECT * FROM context_operations WHERE id=?',(operation,)).fetchone()
     if not row or row['epoch']!=core.store.meta(c,'epoch'):return False
     known=c.execute('SELECT * FROM conversation_operations WHERE job_id=?',(job['id'],)).fetchone()
+    if error and known and known['phase'] in {'rejected', 'reconciled'}:
+        return False
     if not known or not known['provider_thread_id']:
         # An unacknowledged creation is never evidence that a second is safe.
         return False
@@ -155,7 +157,8 @@ def operation_handle(core,identifier,action,payload):
 
 
 def prune_caches(core):
-    with core.store.connect() as c:
+    with core.store.lock, core.store.connect() as c:
+        c.execute('BEGIN IMMEDIATE')
         c.execute("""UPDATE context_queries SET last_page=NULL,last_cursor=NULL WHERE last_page IS NOT NULL
             AND operation_id IN (SELECT o.id FROM context_operations o LEFT JOIN jobs j ON j.id=o.job_id
               WHERE j.status IN ('completed','applied','superseded','cancelled')
@@ -165,6 +168,7 @@ def prune_caches(core):
              WHERE j.status IN ('completed','applied','superseded','cancelled')
                 OR o.job_id IS NULL AND o.updated_at<datetime('now','-2 days'))
             AND NOT EXISTS(SELECT 1 FROM context_actions a WHERE a.operation_id=context_reads.operation_id AND instr(a.payload,context_reads.entity_id)>0)""")
+        c.commit()
 
 
 def upgrade_queued(core,c):

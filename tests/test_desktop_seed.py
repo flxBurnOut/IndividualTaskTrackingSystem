@@ -77,6 +77,7 @@ if mode == 'eof_flush' and read_requested:
     time.sleep(.1)
     save()
 if mode == 'hang_eof': time.sleep(60)
+if mode == 'nonzero_eof': sys.exit(7)
 '''
 
 
@@ -267,6 +268,20 @@ def test_graceful_close_observes_eof_and_is_idempotent(runtime):
     assert (workspace / 'eof-seen').exists()
     assert server.process_exited and not server.close_forced
     assert not server.reader.is_alive()
+
+
+def test_readonly_nonzero_exit_preserves_result_and_original_error(runtime):
+    workspace, options = runtime('nonzero_eof')
+    with seed.PlainAppServer(workspace, **options) as reader:
+        result = reader.request('config/read')
+    assert result['config']['sandbox_mode'] == 'read-only'
+    assert reader.process.returncode == 7 and reader.process_exited
+    with pytest.raises(ValueError, match='first error'):
+        with seed.PlainAppServer(workspace, **options):
+            raise ValueError('first error')
+    with pytest.raises(seed.DesktopSeedError) as exc:
+        seed.create_empty_thread(workspace, on_created=lambda *_:None, **options)
+    assert exc.value.code == 'seed_shutdown_incomplete'
 
 
 def test_timeout_only_terminates_the_owned_child_and_refuses_handoff(runtime):

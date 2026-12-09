@@ -114,6 +114,7 @@ class PlainAppServer:
         self._closed = False
         self._initialized = False
         self._creation_attempted = False
+        self._write_attempted = False
         self._seq = 0
         self.process = None
         self.reader: threading.Thread | None = None
@@ -259,6 +260,8 @@ class PlainAppServer:
 
     def _exchange(self, method: str, params: dict) -> dict:
         with self._request_lock:
+            if method not in _READ_METHODS and method not in {'initialize', 'thread/queue/list'}:
+                self._write_attempted = True
             self._seq += 1
             request_id = self._seq
             wrote = False
@@ -398,7 +401,9 @@ class PlainAppServer:
                     process.kill()
                     process.wait(timeout=min(2, self.close_timeout))
             self.process_exited = process.poll() is not None
-            if self.close_forced or process.returncode != 0:
+            # A read result is already complete at EOF. A write, particularly
+            # thread creation, also needs a clean exit to prove it was flushed.
+            if self.close_forced or process.returncode != 0 and self._write_attempted:
                 error = DesktopSeedError('seed_shutdown_incomplete',
                     '辅助连接未正常完成退出；已保留讨论标识，暂不交给桌面。',
                     thread_id=self.created_thread_id,

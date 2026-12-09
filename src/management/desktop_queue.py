@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import uuid
 
 from .desktop_seed import PlainAppServer, DesktopSeedError, resolve_codex_cli
@@ -159,23 +160,44 @@ def confirm_callback(core, thread, turn, epoch):
     from .desktop_dispatch import acknowledge
     from .desktop_reconcile import _client_message_id
     with core.store.connect() as c:
-        row = c.execute("""SELECT d.* FROM conversation_operations o JOIN jobs j ON j.id=o.job_id
+        row = c.execute("""SELECT d.*,j.generation FROM conversation_operations o JOIN jobs j ON j.id=o.job_id
             JOIN desktop_dispatches d ON d.job_id=j.id AND d.epoch=j.epoch
-            WHERE j.status='running' AND o.epoch=? AND o.provider_thread_id=?
-            AND d.method=? AND d.state!='prepared' AND d.provider_turn_id IS NULL
+            WHERE j.status='running' AND j.epoch=o.epoch AND o.epoch=? AND o.provider_thread_id=?
+            AND d.method=? AND d.state!='prepared' AND o.provider_turn_id IS NULL
+            AND (d.provider_turn_id IS NULL OR d.provider_turn_id=?)
             AND coalesce(d.reason_code,'')!='queue_withdrawn' ORDER BY d.rowid DESC LIMIT 1""",
-            (epoch, thread, ADD)).fetchone()
+            (epoch, thread, ADD, turn)).fetchone()
     if not row:
         return
-    try:
-        with QueueSession(core.root / 'Codex事务助手', thread, timeout=4) as client:
-            match = client.find_turn(_client_message_id(row))
-    except (OSError, DesktopSeedError):
-        return
-    if match and match.get('id') == turn:
-        with core.store.connect() as c:
-            acknowledge(c, epoch=epoch, operation_id=row['operation_id'], claim_id=row['claim_id'],
-                        provider_thread_id=thread, provider_turn_id=turn)
+    if row['provider_turn_id'] is None:
+        # A slow history read must not occupy the HTTP slot for the lifetime of
+        # a subprocess. On timeout the normal queue observer continues polling.
+        if not core.callback_lookups.acquire(blocking=False):
+            return
+        ready = threading.Event()
+        matched = False
+        def lookup():
+            nonlocal matched
+            try:
+                with QueueSession(core.root / 'Codex事务助手', thread, timeout=1, close_timeout=1) as client:
+                    match = client.find_turn(_client_message_id(row))
+                    matched = bool(match and match.get('id') == turn)
+                    ready.set()
+            except (OSError, DesktopSeedError):
+                pass
+            finally:
+                ready.set()
+                core.callback_lookups.release()
+        try:
+            threading.Thread(target=lookup, name='management-queue-lookup', daemon=False).start()
+        except RuntimeError:
+            core.callback_lookups.release()
+            raise
+        if not ready.wait(.5) or not matched:
+            return
+    with core.store.lock, core.store.connect() as c:
+        acknowledge(c, epoch=epoch, operation_id=row['operation_id'], claim_id=row['claim_id'],
+                    provider_thread_id=thread, provider_turn_id=turn, callback_generation=row['generation'])
 
 
 def prepare_cancel(core, job_id):
@@ -193,7 +215,7 @@ def prepare_cancel(core, job_id):
         try:
             with QueueSession(core.root / 'Codex事务助手', thread, timeout=5) as client:
                 if client.withdraw(_client_message_id(row)):
-                    with core.store.connect() as c:
+                    with core.store.lock, core.store.connect() as c:
                         withdrawn(c, epoch=row['epoch'], operation_id=row['operation_id'], claim_id=row['claim_id'])
                     return
         except (OSError, DesktopSeedError):

@@ -194,7 +194,8 @@ def _identities(record, provider_thread_id, provider_turn_id):
     return result
 
 
-def acknowledge(c, *, epoch, operation_id, claim_id, provider_thread_id=None, provider_turn_id=None):
+def acknowledge(c, *, epoch, operation_id, claim_id, provider_thread_id=None, provider_turn_id=None,
+                callback_generation=None):
     """Record a verified provider acknowledgement, including a late one."""
     with _transaction(c):
         record = _claimed(c, epoch, operation_id, claim_id)
@@ -203,6 +204,22 @@ def acknowledge(c, *, epoch, operation_id, claim_id, provider_thread_id=None, pr
         if record['state'] not in {'sending', 'uncertain', 'acknowledged'}:
             raise _error('state_conflict', '当前状态不能接收派发回执。')
         thread, turn = _identities(record, provider_thread_id, provider_turn_id)
+        if callback_generation is not None:
+            if record['method'] != 'thread/queue/add' or not thread or not turn:
+                raise _error('state_conflict', '排队回调缺少完整的回合身份。')
+            bound = c.execute("""UPDATE conversation_operations AS o SET provider_turn_id=?,
+                provider_generation=?,updated_at=? WHERE job_id=? AND epoch=? AND provider_thread_id=?
+                AND (provider_turn_id IS NULL OR (provider_turn_id=? AND provider_generation=?))
+                AND EXISTS(SELECT 1 FROM jobs j JOIN conversations v ON v.active_job_id=j.id
+                    WHERE j.id=o.job_id AND j.epoch=o.epoch AND j.status='running' AND j.generation=?
+                    AND v.provider_thread_id=o.provider_thread_id AND v.id=o.conversation_id)""",
+                (turn, callback_generation, now(), record['job_id'], epoch, thread,
+                 turn, callback_generation, callback_generation)).rowcount
+            if not bound:
+                raise _error('state_conflict', '回合、会话或处理代次已变化，未采用迟到的回调。')
+            c.execute("""UPDATE conversation_progress SET provider_turn_id=?
+                WHERE job_id=? AND epoch=? AND generation=? AND finished_at IS NULL""",
+                (turn, record['job_id'], epoch, callback_generation))
         c.execute("""UPDATE desktop_dispatches SET state='acknowledged',
             provider_thread_id=?,provider_turn_id=?,reason_code=NULL,updated_at=? WHERE operation_id=?""",
             (thread, turn, now(), operation_id))
@@ -218,6 +235,8 @@ def withdrawn(c, *, epoch, operation_id, claim_id):
             raise _error('state_conflict', '此轮的回执与撤回结果不符。')
         c.execute("""UPDATE desktop_dispatches SET state='acknowledged',reason_code='queue_withdrawn',
                   updated_at=? WHERE operation_id=?""", (now(), operation_id))
+        from .session_coordinator import settle
+        settle(c, record['job_id'], 'reconciled', {'code': 'queue_withdrawn'})
 
 
 def mark_uncertain(c, *, epoch, operation_id, claim_id, reason='unknown',
@@ -254,5 +273,8 @@ def confirm_not_sent(c, *, epoch, operation_id, claim_id, evidence):
             raise _error('not_sent_unproven', '已有远端回执标识，不能视为尚未发送。')
         c.execute("""UPDATE desktop_dispatches SET state='prepared',claim_id=NULL,
             reason_code=?,updated_at=? WHERE operation_id=?""", (evidence, now(), operation_id))
+        if record['step'] == 'seed' or record['step'].startswith('model-stage-'):
+            from .session_coordinator import settle
+            settle(c, record['job_id'], 'rejected', {'code': evidence})
         record = _load(c, epoch, operation_id)
     return record

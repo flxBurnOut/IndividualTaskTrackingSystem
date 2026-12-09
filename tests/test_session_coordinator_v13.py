@@ -81,6 +81,39 @@ def test_unknown_creation_blocks_duplicate_until_identity_is_reconciled(core):
         command(core,'send_message',{'scope':{'kind':'general'},'text':'Retry'})
     assert e.value.code=='conversation_delivery_unknown'
     with core.store.connect() as c:assert c.execute('SELECT count(*) FROM jobs').fetchone()[0]==1
+    view = core.query('conversation',scope={'kind':'general'})['conversation']
+    assert view['reset_delivery_job_id'] == job['id']
+    payload = {'conversation_id':view['id'], 'job_id':job['id'], 'version':view['version']}
+    with pytest.raises(BusinessError, match='确认'):
+        command(core,'reset_conversation_delivery',payload)
+    with pytest.raises(BusinessError):
+        command(core,'reset_conversation_delivery',{**payload, 'confirm':True, 'version':view['version']-1})
+    command(core,'reset_conversation_delivery',{**payload, 'confirm':True})
+    assert 'reset_delivery_job_id' not in core.query('conversation',scope={'kind':'general'})['conversation']
+    next_job = command(core,'send_message',{'scope':{'kind':'general'},'text':'New follow-up'})['job']
+    assert next_job['input']['conversation_id']==view['id']
+
+
+def test_native_checks_rotate_past_four_busy_turns_and_ignore_old_epoch(core, monkeypatch):
+    from management import desktop_native_turns, session_coordinator
+    from management.storage import encode, now
+    job, publish = claimed(core)
+    publish({'phase':'waiting_model','provider_thread_id':'thread'})
+    with core.store.connect() as c:
+        for i in range(6):
+            identifier = f'job-{i}'
+            epoch = 'old' if i == 0 else job['epoch']
+            c.execute("""INSERT INTO jobs(id,kind,status,input,epoch,snapshot_revision,created_at,updated_at)
+                         VALUES (?,'ai','running',?,?,0,?,?)""",
+                      (identifier, encode({'desktop_transport':'native_ipc_v1'}),epoch,now(),now()))
+            c.execute("""INSERT INTO conversation_operations(job_id,conversation_id,epoch,phase,candidate,pending_terminal,updated_at)
+                         VALUES (?,'standalone',?,'waiting_model','{}',1,?)""",(identifier,epoch,now()))
+    batches = []
+    monkeypatch.setattr(desktop_native_turns,'check_native_turns',
+                        lambda core,jobs:batches.append([j['id'] for j in jobs]))
+    for _ in range(2):
+        session_coordinator.check_native_turns(core)
+    assert batches == [['job-1','job-2','job-3','job-4'],['job-2','job-3','job-4','job-5']]
 
 def test_unacknowledged_start_owner_is_not_overwritten_before_response(relay):
     value,engine,sent,_,desktop,manager=relay

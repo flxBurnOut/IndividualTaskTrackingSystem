@@ -21,7 +21,7 @@ from . import academic_terms
 
 ACADEMIC_COMMANDS = ['create_academic_term', 'update_academic_term', 'delete_academic_term',
                      'assign_academic_term', 'switch_academic_term', 'undo_academic_switch', 'mark_academic_cleanup']
-COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split_task", "attach_conversation", "correct_recovery_scope", "set_task_completion", "revise_plan", "delete_task", "restore_task", "apply_timetable", "set_recovery_task", "record_recovery_progress", "add_to_plan", "set_recurring_rule", "materialize_recurring", "add_source", "send_message", "submit_daily_review", "set_review_preferences", "attach_local_file", "create", "update", "move", "archive", "link", "unlink", "record_feedback", "create_plan",
+COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split_task", "attach_conversation", "reset_conversation_delivery", "correct_recovery_scope", "set_task_completion", "revise_plan", "delete_task", "restore_task", "apply_timetable", "set_recovery_task", "record_recovery_progress", "add_to_plan", "set_recurring_rule", "materialize_recurring", "add_source", "send_message", "submit_daily_review", "set_review_preferences", "attach_local_file", "create", "update", "move", "archive", "link", "unlink", "record_feedback", "create_plan",
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
             "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "prune_backup", "restore_backup", "export_asset", "adopt_artifact"]
@@ -53,6 +53,8 @@ class Core:
         self._resources = None
         self._desktop_gateway = None
         self._desktop_gateway_lock = threading.Lock()
+        self.callback_lookups = threading.BoundedSemaphore(2)
+        self.native_poll_cursor = (None, 0)
         self.library_lock = threading.RLock()
         from .original_storage import FileActivity
         self.file_activity = FileActivity()
@@ -720,6 +722,9 @@ class Core:
         if name=='attach_conversation':
             from .session_coordinator import attach
             return attach(self,c,p,rid,prepared)
+        if name=='reset_conversation_delivery':
+            from .session_coordinator import reset_delivery
+            return reset_delivery(self,c,p,rid)
 
         if name == 'configure_codex':
             result = self._dispatch(c, 'settings', {'settings': {'ai': prepared['ai']}}, rid)
@@ -1018,6 +1023,11 @@ class Core:
                 if queued and queued['reason_code'] != 'queue_withdrawn':
                     raise BusinessError('desktop_stop_in_codex', 'Codex 正在接管此轮，请在原对话中停止。')
             c.execute("UPDATE jobs SET status='cancelled',generation=generation+1,updated_at=? WHERE id=?", (now(), p["id"]))
+            if job['status'] == 'queued' and not c.execute("""SELECT 1 FROM desktop_dispatches
+                    WHERE job_id=? AND state IN ('sending','uncertain','acknowledged')
+                    AND coalesce(reason_code,'')!='queue_withdrawn'""", (job['id'],)).fetchone():
+                from .session_coordinator import settle
+                settle(c, job['id'], 'reconciled', {'code': 'cancelled_before_dispatch'})
             event = self.cancel_events.get(p["id"])
             if event:
                 event.set()

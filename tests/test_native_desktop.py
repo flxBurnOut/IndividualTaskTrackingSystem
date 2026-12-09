@@ -1,6 +1,7 @@
 """Real Store/Publisher with a synthetic desktop owner; no model or user data."""
 import json
 import threading
+import time
 import uuid
 
 import pytest
@@ -135,6 +136,117 @@ def test_public_queue_never_inherits_permissions_without_explicit_input(setup, m
     assert not seeds and not queue.sent
 
 
+@pytest.mark.parametrize('lost_reply', [False, True])
+def test_fast_queue_callback_can_begin_and_submit_before_enqueue_returns(setup, monkeypatch, lost_reply):
+    core, job, progress, gateway, seeds, run, value = setup
+    queue = queue_connection(setup, monkeypatch)
+    queue.match = {'id': TURN}
+    recorded = []
+    def on_send():
+        start = time.monotonic()
+        submit(core, job)
+        with core.store.connect() as c:
+            binding = c.execute('SELECT provider_turn_id,provider_generation FROM conversation_operations WHERE job_id=?',
+                                (job['id'],)).fetchone()
+            assert tuple(binding) == (TURN,job['generation'])
+        recorded.append(time.monotonic()-start)
+        if lost_reply:
+            raise ConnectionError('Lost enqueue reply after the callback')
+    queue.on_send = on_send
+    result = run()
+    assert result['_candidate_validated'] and len(queue.sent) == 1 and recorded[0] < 1
+
+
+def test_slow_queue_lookup_releases_request_slot_and_keeps_turn_unbound(setup, monkeypatch):
+    from management.schemas import BusinessError
+    core, job, progress, gateway, seeds, run, value = setup
+    queue = queue_connection(setup, monkeypatch)
+    release = threading.Event()
+    finished = threading.Event()
+    def slow(*args, **kwargs):
+        release.wait(5)
+        finished.set()
+        return {'id':TURN}
+    queue.find_turn = slow
+    durations = []
+    def on_send():
+        before = time.monotonic()
+        try:
+            with pytest.raises(BusinessError, match='核对'):
+                submit(core, job)
+            durations.append(time.monotonic()-before)
+        finally:
+            release.set()
+            progress.stop.set()
+    queue.on_send = on_send
+    with pytest.raises(native.ServiceDetached):
+        run()
+    assert finished.wait(2) and durations[0] < 1
+    assert not native._record(core, job, 'model-stage-0')['provider_turn_id']
+
+
+@pytest.mark.parametrize('step', ['seed','send'])
+@pytest.mark.parametrize('code', ['seed_disconnected','seed_request_rejected'])
+def test_confirmed_non_delivery_allows_follow_up_in_same_discussion(setup,monkeypatch,step,code):
+    from management import conversations
+    from management.desktop_seed import DesktopSeedError
+    core, job, progress, gateway, seeds, run, value = setup
+    def rejected(*args, **kwargs):
+        raise DesktopSeedError(code, 'synthetic refusal', outcome_unknown=False)
+    if step == 'seed':
+        with pytest.raises(DesktopSeedError):
+            native.generate(core, job, value, core.query('settings')['settings'],
+                            progress.cancel,progress.stop,progress,seed=rejected)
+    else:
+        queue = queue_connection(setup, monkeypatch)
+        queue.on_send = rejected
+        with pytest.raises(AIError, match='未接收'):
+            run()
+    with core.store.connect() as c:
+        operation = session_coordinator.previous(c, value['conversation_id'],job['epoch'])
+        assert operation['phase']=='rejected'
+        c.execute("UPDATE jobs SET status='failed' WHERE id=?", (job['id'],))
+        conversations.update_job(core,c,job,'failed')
+    next_job = command(core, 'send_message', {'scope':{'kind':'general'},'text':'New question'})['job']
+    assert next_job['input']['conversation_id'] == value['conversation_id']
+    assert next_job['input']['previous_operation']['phase'] == 'rejected'
+
+
+def test_dispatch_and_cache_cleanup_use_the_shared_writer_lock(setup,monkeypatch):
+    from management import context_driver
+    from contextlib import contextmanager
+    core, job, *_ = setup
+    held = threading.Event()
+    released = threading.Event()
+    def competing_writer():
+        with core.store.lock:
+            held.set()
+            released.wait(5)
+    writer = threading.Thread(target=competing_writer)
+    writer.start()
+    assert held.wait(2)
+    original = core.store.connect
+    entered = threading.Event()
+    @contextmanager
+    def checked():
+        entered.set()
+        assert core.store.lock._is_owned()
+        with original() as c:
+            yield c
+    monkeypatch.setattr(core.store,'connect',checked)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as pool:
+        a = pool.submit(context_driver.prune_caches, core)
+        b = pool.submit(native._journal, core, lambda c: True)
+        try:
+            assert not entered.wait(.1)
+        finally:
+            released.set()
+            writer.join(2)
+        a.result(2)
+        assert b.result(2)
+
+
 def test_unconsumed_queue_is_withdrawn_at_timeout_and_cannot_be_replayed(setup, monkeypatch):
     core, job, progress, gateway, seeds, run, value = setup
     queue = queue_connection(setup, monkeypatch)
@@ -161,6 +273,8 @@ def test_cancel_only_marks_local_queue_job_after_confirmed_withdrawal(setup, mon
     queue.match = None
     command(core, 'cancel_job', {'id': job['id']})
     assert queue.removed and core.query('job', id=job['id'])['job']['status'] == 'cancelled'
+    following = command(core,'send_message',{'scope':{'kind':'general'},'text':'Continue'})['job']
+    assert following['input']['previous_operation']['phase'] == 'reconciled'
 
 
 @pytest.fixture

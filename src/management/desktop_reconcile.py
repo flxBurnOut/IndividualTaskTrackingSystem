@@ -164,7 +164,7 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory, *, 
                 raise _unknown() from None
             try:
                 if record['state'] != 'acknowledged':
-                    with core.store.connect() as c:
+                    with core.store.lock, core.store.connect() as c:
                         record = journal.mark_uncertain(c, epoch=job['epoch'], operation_id=record['operation_id'],
                             claim_id=record['claim_id'], reason='unknown', provider_thread_id=thread, provider_turn_id=turn_id)
             except Exception:
@@ -187,7 +187,7 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory, *, 
                     raise _busy()
                 raise _unknown()
             try:
-                with core.store.connect() as c:
+                with core.store.lock, core.store.connect() as c:
                     journal.acknowledge(c, epoch=job['epoch'], operation_id=record['operation_id'],
                         claim_id=record['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
             except Exception:

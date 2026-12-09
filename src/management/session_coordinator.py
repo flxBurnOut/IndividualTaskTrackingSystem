@@ -8,6 +8,7 @@ import json
 import hashlib
 from .schemas import BusinessError
 from .storage import encode, now, new_id
+from .conversation_progress import IN_FLIGHT
 
 
 def initialize(c):
@@ -93,14 +94,43 @@ def observe(c, job, conversation_id, values, project_path):
 
 def previous(c, conversation_id, epoch):
     row = c.execute("""SELECT * FROM conversation_operations WHERE conversation_id=? AND epoch=?
-        ORDER BY CASE WHEN phase IN ('creating_thread','sending','desktop_queued','waiting_model','reasoning','receiving','validating','provider_retry') THEN 0 ELSE 1 END,updated_at DESC,rowid DESC LIMIT 1""",(conversation_id,epoch)).fetchone()
+        ORDER BY CASE WHEN phase IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END,
+        updated_at DESC,rowid DESC LIMIT 1""",(conversation_id,epoch,encode(sorted(IN_FLIGHT)))).fetchone()
     if not row:return None
     return {k:row[k] for k in ('job_id','phase','provider_thread_id','provider_turn_id','error')}
 
 
 def settle(c, job_id, phase, error=None):
-    c.execute('UPDATE conversation_operations SET phase=?,error=?,updated_at=? WHERE job_id=?',
+    c.execute('UPDATE conversation_operations SET phase=?,error=?,updated_at=?,pending_terminal=0 WHERE job_id=?',
               (phase,encode(error) if error else None,now(),job_id))
+
+
+def resettable_delivery(c, conversation, epoch):
+    if conversation['active_job_id'] or conversation['provider_thread_id'] or conversation['current_proposal_job_id']:
+        return None
+    op = previous(c, conversation['id'], epoch)
+    if not op or op['phase'] not in {'creating_thread', 'sending'} or op['provider_thread_id'] or op['provider_turn_id']:
+        return None
+    row = c.execute("""SELECT j.id FROM jobs j JOIN conversation_operations o ON o.job_id=j.id
+        WHERE j.id=? AND j.epoch=? AND j.status IN ('failed','cancelled') AND o.candidate IS NULL
+        AND NOT EXISTS (SELECT 1 FROM desktop_dispatches d WHERE d.job_id=j.id
+                        AND (d.provider_thread_id IS NOT NULL OR d.provider_turn_id IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM conversation_bindings b WHERE b.conversation_id=o.conversation_id
+                        AND b.epoch=j.epoch AND b.state='active')""", (op['job_id'], epoch)).fetchone()
+    return row[0] if row else None
+
+
+def reset_delivery(core, c, p, rid):
+    conversation = c.execute('SELECT * FROM conversations WHERE id=?', (p.get('conversation_id'),)).fetchone()
+    if not conversation or conversation['version'] != p.get('version'):
+        raise BusinessError('conversation_conflict', '讨论已变化，请刷新后再核对。')
+    job_id = resettable_delivery(c, conversation, core.store.meta(c, 'epoch'))
+    if not job_id or job_id != p.get('job_id') or p.get('confirm') is not True:
+        raise BusinessError('conversation_reset', '请核对原会话和操作状态后再确认解除占用。')
+    settle(c, job_id, 'reconciled', {'code':'user_confirmed_reset'})
+    c.execute('UPDATE conversations SET version=version+1,updated_at=? WHERE id=?', (now(), conversation['id']))
+    core.store.change(c, rid, 'reset_conversation_delivery')
+    return {'conversation_id': conversation['id'], 'job_id': job_id, 'unlocked': True}
 
 
 def get_candidate(c, job_id):
@@ -479,16 +509,21 @@ def check_native_turns(core, rpc_factory=None):
     from pathlib import Path
     from .ai import find_codex
     from .ai_shared import SharedAppServer
-    with core.store.connect() as c:
-        jobs=[dict(r) for r in c.execute("""SELECT j.* FROM jobs j
+    with core.store.lock, core.store.connect() as c:
+        settings = core.store.meta(c,'settings')
+        epoch = core.store.meta(c,'epoch')
+        last_epoch, cursor = core.native_poll_cursor
+        jobs=[dict(r) for r in c.execute("""SELECT j.*,j.rowid AS poll_row FROM jobs j
             LEFT JOIN conversations v ON v.active_job_id=j.id
-            LEFT JOIN conversation_operations o ON o.job_id=j.id
-            WHERE j.status='running' AND (
+            LEFT JOIN conversation_operations o ON o.job_id=j.id AND o.epoch=j.epoch
+            WHERE j.status='running' AND j.epoch=? AND (
                 (json_extract(j.input,'$.execution_owner')='desktop' AND v.id IS NOT NULL)
                 OR (json_extract(j.input,'$.desktop_transport')='native_ipc_v1'
                     AND o.pending_terminal=1 AND o.candidate IS NOT NULL
-                    AND (v.id IS NOT NULL OR json_extract(j.input,'$.conversation_id') IS NULL))) LIMIT 4""")]
-        settings=core.store.meta(c,'settings');epoch=core.store.meta(c,'epoch')
+                    AND (v.id IS NOT NULL OR json_extract(j.input,'$.conversation_id') IS NULL)))
+            ORDER BY j.rowid <= ?, j.rowid LIMIT 4""", (epoch, cursor if last_epoch==epoch else 0))]
+        # Advance by one even when the first read consumes the whole time budget.
+        core.native_poll_cursor = (epoch, jobs[0]['poll_row'] if jobs else 0)
     if not jobs:return
     native_jobs = [job for job in jobs if json.loads(job['input']).get('desktop_transport') == 'native_ipc_v1']
     if native_jobs:

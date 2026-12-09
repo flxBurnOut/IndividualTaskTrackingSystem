@@ -123,6 +123,10 @@ def query(core, c, p):
     messages = [_message(item) for item in reversed(records[:limit])]
     conversation = _conversation(row)
     conversation['sources'] = _sources(c, conversation['source_ids'])
+    from .session_coordinator import resettable_delivery
+    reset_job = resettable_delivery(c, conversation, core.store.meta(c, 'epoch'))
+    if reset_job:
+        conversation['reset_delivery_job_id'] = reset_job
     from .conversation_progress import query as query_progress
     return {**query_progress(c, conversation), 'conversation': conversation, 'messages': messages,
             'next_before': messages[0]['seq'] if has_more and messages else None, 'has_more': has_more}
@@ -415,6 +419,20 @@ def mark_applied(core, c, job):
 
 
 def reconcile(core, c):
+    # Earlier releases persisted the dispatch proof without closing the
+    # conversation operation. Only the last send attempt can clear its fence.
+    from .session_coordinator import settle
+    rows = c.execute("""SELECT o.job_id, d.reason_code FROM conversation_operations o
+        JOIN jobs j ON j.id=o.job_id AND j.epoch=o.epoch
+        JOIN desktop_dispatches d ON d.rowid=(SELECT rowid FROM desktop_dispatches
+            WHERE job_id=o.job_id AND epoch=o.epoch AND (step='seed' OR step LIKE 'model-stage-%')
+            ORDER BY rowid DESC LIMIT 1)
+        WHERE o.epoch=? AND j.status IN ('failed','cancelled') AND o.candidate IS NULL
+        AND o.phase IN ('sending','creating_thread','desktop_queued')
+        AND ((d.state='prepared' AND d.reason_code IN ('request_not_written','transport_not_started','provider_confirmed_not_received'))
+             OR d.reason_code='queue_withdrawn')""", (core.store.meta(c,'epoch'),)).fetchall()
+    for job_id, proof in rows:
+        settle(c, job_id, 'reconciled', {'code': proof})
     for row in c.execute('SELECT j.* FROM conversations v JOIN jobs j ON j.id=v.active_job_id WHERE j.status NOT IN (\'queued\',\'running\')').fetchall():
         job = dict(row)
         error = json.loads(job['error']) if job['error'] else {'message': '先前处理已结束，请在当前讨论继续。'}

@@ -751,7 +751,8 @@ def generate(input: dict, settings: dict, cancel: threading.Event, progress=None
             if (remote.get('status') or {}).get('type')=='active':
                 raise AIError('AI_CONVERSATION_BUSY','原任务仍在处理，保留检查点后等待其结束。')
             prior=input.get('previous_operation') or {}
-            if prior.get('phase') in {'sending','waiting_model','reasoning','receiving','validating','provider_retry','compacting'}:
+            from .conversation_progress import IN_FLIGHT
+            if prior.get('phase') in IN_FLIGHT:
                 from .context_driver import read_turn
                 turn_id=prior.get('provider_turn_id')
                 terminal=read_turn(rpc,rpc.thread_id,turn_id) if turn_id else None

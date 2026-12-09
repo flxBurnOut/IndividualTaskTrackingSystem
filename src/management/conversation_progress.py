@@ -12,9 +12,9 @@ import time
 from .storage import Store, now
 
 
-PHASES = frozenset({'connecting', 'resuming', 'creating_thread', 'thread_ready',
-                   'sending', 'desktop_queued', 'desktop_compaction', 'waiting_model', 'reasoning', 'receiving',
-                   'validating', 'provider_retry', 'reconciled', 'compacting', 'reading', 'checkpointed'})
+IN_FLIGHT = frozenset({'creating_thread', 'sending', 'desktop_queued', 'desktop_compaction',
+                       'waiting_model', 'reasoning', 'receiving', 'validating', 'provider_retry', 'compacting'})
+PHASES = IN_FLIGHT | {'connecting', 'resuming', 'thread_ready', 'reconciled', 'reading', 'checkpointed'}
 MAX_PREVIEW = 32_000
 PREVIEW_INTERVAL = .25
 FIELDS = ('phase', 'provider_thread_id', 'provider_turn_id', 'provider_contract', 'recovery', 'preview_text')

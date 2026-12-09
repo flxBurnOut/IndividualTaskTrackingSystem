@@ -49,7 +49,7 @@ def _record(core, job, step):
 
 
 def _journal(core, operation, **kwargs):
-    with core.store.connect() as c:
+    with core.store.lock, core.store.connect() as c:
         return operation(c, **kwargs)
 
 
@@ -150,6 +150,15 @@ def _provider(thread, workspace, turn=None, transport='native_ipc_v1'):
 def recover(core, c):
     """Reattach pending native jobs on service restart without incrementing generation."""
     epoch = core.store.meta(c, 'epoch')
+    # A shutdown between a negative acknowledgement and the worker's failure
+    # handler must not turn a withdrawn message back into a queued job.
+    c.execute("""UPDATE jobs SET status='failed',error=?,updated_at=?
+        WHERE status='running' AND epoch=? AND json_extract(input,'$.desktop_transport')='native_ipc_v1'
+        AND EXISTS(SELECT 1 FROM conversation_operations o WHERE o.job_id=jobs.id
+            AND o.epoch=jobs.epoch AND o.phase IN ('rejected','reconciled')
+            AND json_extract(o.error,'$.code') IN ('request_not_written','provider_confirmed_not_received',
+                'transport_not_started','queue_withdrawn'))""",
+        (encode({'code':'dispatch_not_sent','message':'原消息未送达或已撤回，可在原讨论中继续。'}), now(), epoch))
     c.execute("""UPDATE jobs SET status='queued',updated_at=? WHERE status='running' AND epoch=?
         AND json_extract(input,'$.desktop_transport')='native_ipc_v1'
         AND coalesce(json_extract(input,'$.execution_owner'),'software')!='desktop'""", (now(), epoch))
@@ -251,8 +260,13 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
             try:
                 seed(workspace, project_id=project['project_id'], model=config.get('model') or None,
                      base_instructions=instructions(), on_created=created, title=_discussion_title(value))
-            except Exception:
-                if not thread:
+            except Exception as error:
+                from .desktop_seed import DesktopSeedError
+                if not thread and isinstance(error, DesktopSeedError) and not error.outcome_unknown and not error.thread_id:
+                    _journal(core, journal.confirm_not_sent, epoch=job['epoch'], operation_id=intent['operation_id'],
+                             claim_id=claimed['claim_id'], evidence='provider_confirmed_not_received'
+                             if error.code == 'seed_request_rejected' else 'request_not_written')
+                elif not thread:
                     _journal(core, journal.mark_uncertain, epoch=job['epoch'], operation_id=intent['operation_id'],
                              claim_id=claimed['claim_id'], reason='unknown')
                 raise
@@ -281,8 +295,8 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                 (job['epoch'], previous_operation['job_id'], START, desktop_queue.ADD)).fetchone()
         if last and last['reason_code'] == 'queue_withdrawn':
             previous_operation = {}
-    if previous_operation.get('job_id') not in {None, job['id']} and previous_operation.get('phase') in {
-            'sending', 'desktop_queued', 'waiting_model', 'reasoning', 'receiving', 'validating', 'provider_retry', 'compacting'}:
+    from .conversation_progress import IN_FLIGHT
+    if previous_operation.get('job_id') not in {None, job['id']} and previous_operation.get('phase') in IN_FLIGHT:
         known_turn = previous_operation.get('provider_turn_id')
         if not known_turn:
             with core.store.connect() as c:
@@ -364,6 +378,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                 turn_id = _uuid(reply['result']['result']['turn']['id'])
             intent = _journal(core, journal.acknowledge, epoch=job['epoch'], operation_id=intent['operation_id'],
                               claim_id=claimed['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
+            turn_id = intent['provider_turn_id']
         except Exception as error:
             from .codex_ipc import IpcError
             from .desktop_seed import DesktopSeedError
@@ -372,8 +387,17 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                          claim_id=claimed['claim_id'], evidence='provider_confirmed_not_received'
                          if getattr(error, 'code', '') == 'seed_request_rejected' else 'request_not_written')
                 raise AIError('AI_DISCONNECTED', 'Codex 未接收这条消息，原讨论已保留。') from error
-            intent = _journal(core, journal.mark_uncertain, epoch=job['epoch'], operation_id=intent['operation_id'],
-                              claim_id=claimed['claim_id'], reason='unknown', provider_thread_id=thread)
+            # A correlated queue callback can commit before enqueue returns,
+            # including when its transport reply is subsequently lost.
+            with core.store.lock:
+                recorded = _record(core, job, step)
+                if (queue and recorded['state'] == 'acknowledged'
+                        and recorded['claim_id'] == claimed['claim_id'] and recorded['provider_turn_id']):
+                    intent = recorded
+                    turn_id = recorded['provider_turn_id']
+                else:
+                    intent = _journal(core, journal.mark_uncertain, epoch=job['epoch'], operation_id=intent['operation_id'],
+                                      claim_id=claimed['claim_id'], reason='unknown', provider_thread_id=thread)
             # Continue with read-only reconciliation; the request is never repeated.
     deadline = clock() + min(900, max(10, float(config.get('timeout_seconds', 180))))
     last_read = -float('inf')
