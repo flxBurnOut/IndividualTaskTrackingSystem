@@ -42,6 +42,19 @@ def connected_settings(app, tmp_path):
         app.processEvents()
 
 
+@pytest.mark.parametrize('theme,size', [('light', 13), ('dark', 20)])
+def test_model_note_wraps_at_actual_width(app, connected_settings, theme, size):
+    dialog = connected_settings[0]
+    apply_appearance(app, {'theme': theme, 'font_size': size})
+    dialog.resize(660, 520)
+    note = dialog.model_note
+    note.setText('当前模型不在可选列表中，保留已保存的选择。' * 8)
+    for _ in range(5):
+        app.processEvents()
+    assert note.isVisible()
+    assert note.height() >= note.heightForWidth(note.width()) > note.fontMetrics().height()
+
+
 def finish_save(dialog, bridge):
     dialog.save_ai()
     command = bridge.commands[-1]

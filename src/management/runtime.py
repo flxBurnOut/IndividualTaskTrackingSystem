@@ -185,11 +185,33 @@ def bootstrap_service(root, resume_token=None):
         # A short-lived broker and CREATE_NEW_PROCESS_GROUP do not detach it.
         # Use Windows' existing same-user process provider; no registration or
         # changes to services, scheduled tasks, or security policy are needed.
-        _windows_broker_start(root, resume_token=resume_token)
-        return
+        try:
+            _windows_broker_start(root, resume_token=resume_token)
+            return
+        except Exception as error:
+            # Automation can wrap WBEM_E_ACCESS_DENIED in DISP_E_EXCEPTION.
+            details = getattr(error, 'excepinfo', None) or ()
+            codes = (getattr(error, 'winerror', None), getattr(error, 'hresult', None), *details)
+            if not isinstance(error, PermissionError) and not any(
+                    isinstance(code, int) and code & 0xffffffff in (5, 0x80070005, 0x80041003) for code in codes):
+                raise
+        require_no_pending_update(root, resume_token)
+        with (root / 'diagnostic.log').open('a', encoding='utf-8') as log:
+            log.write('WMI access denied; starting service directly as the current user.\n')
+        options['creationflags'] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        options['env'] = _service_environment()
     else:
         options['start_new_session'] = True
     subprocess.Popen(_service_args(root, resume_token=resume_token), **options)
+
+
+def _service_environment():
+    allowed = {'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE',
+               'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+               'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN', 'CODEX_HOME', 'PERSONAL_MANAGEMENT_NO_TRAY'}
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    env.update(PYTHONUTF8='1', PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    return env
 
 
 def _windows_broker_start(root, resume_token=None):
@@ -203,18 +225,15 @@ def _windows_broker_start(root, resume_token=None):
         startup = provider.Get('Win32_ProcessStartup').SpawnInstance_()
         startup.ShowWindow = 0
         startup.CreateFlags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB
-        allowed = {'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP',
-                   'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA',
-                   'PROGRAMFILES', 'PROGRAMFILES(X86)', 'HOMEDRIVE', 'HOMEPATH',
-                   'USERNAME', 'USERDOMAIN', 'CODEX_HOME', 'PERSONAL_MANAGEMENT_NO_TRAY'}
-        startup.EnvironmentVariables = [key + '=' + value for key, value in os.environ.items()
-                                        if key.upper() in allowed] + ['PYTHONUTF8=1', 'PYTHONPATH=' + str(Path(__file__).resolve().parents[1])]
+        startup.EnvironmentVariables = [key + '=' + value for key, value in _service_environment().items()]
         process_class = provider.Get('Win32_Process')
         params = process_class.Methods_('Create').InParameters.SpawnInstance_()
         params.CommandLine = subprocess.list2cmdline(_service_args(root, resume_token=resume_token))
         params.CurrentDirectory = str(Path(sys.executable).parent)
         params.ProcessStartupInformation = startup
         outcome = process_class.ExecMethod_('Create', params)
+        if int(outcome.ReturnValue) in (2, 3):
+            raise PermissionError('WMI denied same-user service launch')
         if int(outcome.ReturnValue) != 0:
             raise OSError('Windows could not start the independent business service (WMI %s).' % outcome.ReturnValue)
         return int(outcome.ProcessId)

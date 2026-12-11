@@ -467,11 +467,12 @@ def bounded_service(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('fault', [KeyError, TypeError, ValueError])
-def test_internal_fault_records_location_and_excludes_private_arguments(bounded_service, caplog, monkeypatch, fault):
+@pytest.mark.parametrize('operation', ['_dispatch', '_prepare'])
+def test_internal_fault_records_location_and_excludes_private_arguments(bounded_service, caplog, monkeypatch, fault, operation):
     live = bounded_service
     def unexpected(*args, **kwargs):
         raise fault('private-fixture-secret')
-    monkeypatch.setattr(live.core, '_dispatch', unexpected)
+    monkeypatch.setattr(live.core, operation, unexpected)
     state = live.client.state()
     envelope = {'request_id': 'synthetic-internal-error', 'expected_revision': state['revision'],
                 'epoch': state['epoch'], 'payload': {'type': 'task', 'title': 'Synthetic'}}

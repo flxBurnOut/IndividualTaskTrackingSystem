@@ -318,6 +318,32 @@ def test_update_marker_prevents_background_or_old_mcp_autostart(tmp_path, monkey
     assert not calls and not (tmp_path / 'database.sqlite3').exists()
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows service bootstrap')
+def test_denied_wmi_starts_independent_service_and_preserves_selected_data(tmp_path, monkeypatch):
+    root = tmp_path / 'WMI fallback'
+    root.mkdir()
+    def denied(*args, **kwargs):
+        raise PermissionError('synthetic access denial')
+    monkeypatch.setattr(runtime, '_windows_broker_start', denied)
+    runtime.bootstrap_service(root)
+    deadline = time.monotonic() + 20
+    client = None
+    try:
+        while time.monotonic() < deadline:
+            try:
+                client = Client(root, autostart=False)
+                break
+            except (ClientError, OSError):
+                time.sleep(.1)
+        assert client is not None
+        assert client.state()['service_contract']['app_version'] == __version__
+        assert Path(client.runtime['data_dir']).resolve() == root.resolve()
+        assert 'WMI access denied' in (root / 'diagnostic.log').read_text('utf-8')
+    finally:
+        if client:
+            client.stop_service()
+
+
 def test_client_reports_update_pending_without_bootstrap_loop(tmp_path):
     (tmp_path / 'update_pending.json').write_text('{}', encoding='utf-8')
     with pytest.raises(ClientError) as error:

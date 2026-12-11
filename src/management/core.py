@@ -518,9 +518,8 @@ class Core:
             except Exception as error:
                 if io_command:
                     with self.store.connect() as c:
-                        c.execute("UPDATE io_operations SET status='needs_reconciliation',error=?,updated_at=? WHERE request_id=?", (encode({'message': str(error)[:500]}), now(), request_id))
-                if isinstance(error, (KeyError, ValueError, TypeError)):
-                    raise BusinessError('validation', '输入字段不完整或格式不正确。') from error
+                        c.execute("UPDATE io_operations SET status='needs_reconciliation',error=?,updated_at=? WHERE request_id=?", (encode({'code': getattr(error, 'code', 'internal_error'),
+                                'message': getattr(error, 'message', '操作未完成，请核对诊断记录。')}), now(), request_id))
                 raise
         with self.store.lock, self.store.connect() as c:
             try:
