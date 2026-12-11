@@ -254,7 +254,7 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
         if name == "state":
             counts = {r[0]: r[1] for r in c.execute("SELECT type,count(*) FROM entities WHERE archived=0 GROUP BY type")}
             settings = self.store.meta(c, "settings")
-            return {"schema_version": 1, "counts": counts, "provider": {"kind": "codex_app_server", "configured": bool(settings["ai"].get("enabled"))}, "data_dir": str(self.root), "sqlite_version": sqlite3.sqlite_version}
+            return {"schema_version": self.store.meta(c, "schema_version"), "counts": counts, "provider": {"kind": "codex_app_server", "configured": bool(settings["ai"].get("enabled"))}, "data_dir": str(self.root), "sqlite_version": sqlite3.sqlite_version}
         if name == "capabilities":
             modules = [dict(r) for r in c.execute("SELECT * FROM modules")]
             for m in modules:
@@ -396,7 +396,7 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
             return {"database_bytes": self.store.path.stat().st_size, "wal_bytes": Path(str(self.store.path) + "-wal").stat().st_size if Path(str(self.store.path) + "-wal").exists() else 0,
                     "disk_free_bytes": shutil.disk_usage(self.root).free, "sqlite_version": sqlite3.sqlite_version,
                     "unfinished_file_operations": c.execute("SELECT count(*) FROM io_operations WHERE status != 'committed'").fetchone()[0],
-                    "pending_jobs": c.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0], "schema_version": 1}
+                    "pending_jobs": c.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0], "schema_version": self.store.meta(c, "schema_version")}
         raise BusinessError("unknown_query", "未注册的查询。", {"name": name})
 
     def today(self, c):

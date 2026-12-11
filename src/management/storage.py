@@ -118,8 +118,8 @@ class Store:
             initialize_academic_terms(c)
             for k, value in {"epoch": new_id(), "revision": 0, "schema_version": 1, "settings": DEFAULT_SETTINGS}.items():
                 c.execute("INSERT OR IGNORE INTO meta VALUES (?,?)", (k, encode(value)))
-            if self.meta(c, "schema_version") != 1:
-                raise BusinessError("schema_version", "此数据空间需要不同版本的软件；未改动业务数据。")
+            from .schema_migrations import migrate
+            migrate(c)
 
     @contextlib.contextmanager
     def connect(self):

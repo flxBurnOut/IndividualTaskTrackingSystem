@@ -24,6 +24,8 @@ STATUS_FILE = 'upgrade-state.json'
 BACKUP_DIR = 'upgrade-backups'
 CHOICE_FILE = 'upgrade-options.json'
 RETENTION_FILE = 'upgrade-retention.json'
+from .schema_migrations import CURRENT_SCHEMA, read_version
+
 OPTIONAL_SINCE = (1, 5, 0)
 
 
@@ -106,6 +108,7 @@ def upgrade_plan(root):
             raise BusinessError('unknown_database', '请选择已有的软件数据空间。')
         row = conn.execute('SELECT value FROM meta WHERE key=?', (VERSION_KEY,)).fetchone()
         previous = json.loads(row[0]) if row else None
+        schema_change = read_version(conn) < CURRENT_SCHEMA
     if previous == __version__ or _version(__version__) < OPTIONAL_SINCE:
         return None
     if previous and _version(previous) > _version(__version__):
@@ -113,9 +116,10 @@ def upgrade_plan(root):
     migration = previous is None or _version(previous) < OPTIONAL_SINCE
     archives = previous is not None and _version(previous) < (1,7,0) <= _version(__version__)
     reason = '此更新包含资料存储迁移。' if migration else (
+        '此更新包含数据库结构升级。' if schema_change else
         '此更新增加可恢复的历史归档。' if archives else '此更新仅修订程序。')
     return {'from_version': previous, 'to_version': __version__, 'bytes': path.stat().st_size,
-            'recommended': migration or archives, 'keep': retain_count(root), 'reason': reason}
+            'recommended': migration or archives or schema_change, 'keep': retain_count(root), 'reason': reason}
 
 
 def choice_for(root, previous, current):
@@ -289,9 +293,7 @@ def schema_upgrade(root, *, fresh_restore=False):
         with contextlib.closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as probe:
             if not probe.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
                 raise BusinessError('unknown_database', '此文件不是软件创建的数据空间，未修改。')
-            row = probe.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            if not row or json.loads(row[0]) != 1:
-                raise BusinessError('schema_version', '此数据空间需要不同版本的软件；未改动业务数据。')
+            read_version(probe)
     lock = OwnerLock(_plain(root / 'schema-upgrade.lock'))
     if not lock.acquire():
         raise BusinessError('upgrade_busy', '此数据空间正在检查或升级，请稍后重新打开。')
@@ -310,9 +312,7 @@ def schema_upgrade(root, *, fresh_restore=False):
         if existing:
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
                 raise BusinessError('unknown_database', '此文件不是软件创建的数据空间，未修改。')
-            row = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            if not row or json.loads(row[0]) != 1:
-                raise BusinessError('schema_version', '此数据空间需要不同版本的软件；未改动业务数据。')
+            read_version(connection)
             row = connection.execute('SELECT value FROM meta WHERE key=?', (VERSION_KEY,)).fetchone()
             previous = json.loads(row[0]) if row else None
             if previous is not None and _version(previous) > _version(current):
@@ -322,7 +322,11 @@ def schema_upgrade(root, *, fresh_restore=False):
         if status and status['status'] == 'prepared' and previous == status['to_version']:
             # Commit was durable but the process ended before completing its
             # external receipt. The DB marker, not JSON, proves success.
-            _record(root, status, 'completed')
+            status = _record(root, status, 'completed')
+        if (status and status['status'] == 'completed' and previous == current == status['to_version']
+                and choice_for(root, status.get('from_version'), current)):
+            prune_snapshots(root, retain_count(root), apply=True)
+            _plain(root / CHOICE_FILE).unlink(missing_ok=True)
         if existing and previous != current:
             choice = choice_for(root, previous, current) if _version(current) >= OPTIONAL_SINCE else {'snapshot': True}
             if fresh_restore:
@@ -349,8 +353,8 @@ def schema_upgrade(root, *, fresh_restore=False):
         if record:
             _record(root, record, 'completed')
             if _version(current) >= OPTIONAL_SINCE and not fresh_restore:
-                _plain(root / CHOICE_FILE).unlink(missing_ok=True)
                 prune_snapshots(root, retain_count(root), apply=True)
+                _plain(root / CHOICE_FILE).unlink(missing_ok=True)
         connection.execute('PRAGMA journal_mode=WAL')
     except BaseException:
         if connection is not None and not committed:

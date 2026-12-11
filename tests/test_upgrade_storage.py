@@ -328,3 +328,69 @@ def test_interrupted_new_database_can_retry_without_manual_deletion(tmp_path, mo
     Store(tmp_path)
     assert marker(tmp_path) == management.__version__
     assert not (tmp_path / upgrades.BACKUP_DIR).exists()
+
+
+def previous_schema_store(tmp_path, monkeypatch):
+    store = seed(tmp_path, monkeypatch, version='1.7.0')
+    with store.connect() as connection:
+        connection.executescript("DROP INDEX event_owner; DROP INDEX task_catchup_lesson; DROP TABLE schema_migrations;")
+        Store.set_meta(connection, 'schema_version', 1)
+    monkeypatch.setattr(management, '__version__', '1.8.0')
+    return store
+
+
+def test_schema_migration_ledger_snapshot_and_query_plans(tmp_path, monkeypatch):
+    from management.academic_terms import TREE, HIDDEN
+    previous_schema_store(tmp_path, monkeypatch)
+    plan = upgrades.upgrade_plan(tmp_path)
+    assert plan['recommended'] and '数据库结构' in plan['reason']
+    upgrades.choose(tmp_path, True, 5)
+    before = records(tmp_path)
+    store = Store(tmp_path)
+    with store.connect() as c:
+        ledger = [tuple(row) for row in c.execute('SELECT * FROM schema_migrations ORDER BY version')]
+        assert [row[0] for row in ledger] == [1, 2] and all(row[2] for row in ledger)
+        assert Store.meta(c, 'schema_version') == 2 and records(tmp_path) == before
+        for sql, params, index in [
+            (TREE + 'SELECT * FROM owned', ('[]',), 'event_owner'),
+            (HIDDEN, (), 'event_owner'),
+            ("SELECT * FROM entities WHERE type='task' AND parent_id=? AND json_extract(data,'$.catchup_enabled')=1 "
+             "AND json_extract(data,'$.catchup_lesson_key')=? LIMIT 1", ('course', 'lesson'), 'task_catchup_lesson')]:
+            steps = [r[3] for r in c.execute('EXPLAIN QUERY PLAN ' + sql, params)]
+            assert any('SEARCH' in step and index in step and '<expr>=?' in step for step in steps), steps
+    status = json.loads((tmp_path / upgrades.STATUS_FILE).read_text('utf-8'))
+    with sqlite3.connect(tmp_path / status['snapshot']) as c:
+        assert Store.meta(c, 'schema_version') == 1
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone()
+    with Store(tmp_path).connect() as c:
+        assert [tuple(row) for row in c.execute('SELECT * FROM schema_migrations ORDER BY version')] == ledger
+    assert len(list((tmp_path / upgrades.BACKUP_DIR).iterdir())) == 1
+
+
+def test_schema_migration_failure_rolls_back_marker_ledger_and_indexes(tmp_path, monkeypatch):
+    from management import schema_migrations as schemas
+    store = previous_schema_store(tmp_path, monkeypatch)
+    upgrades.choose(tmp_path, True, 5)
+    version, name, apply = schemas.MIGRATIONS[0]
+    def interrupted(connection):
+        apply(connection)
+        raise RuntimeError('interrupted migration')
+    with monkeypatch.context() as patch:
+        patch.setattr(schemas, 'MIGRATIONS', ((version, name, interrupted),))
+        with pytest.raises(RuntimeError, match='interrupted migration'):
+            Store(tmp_path)
+    with store.connect() as c:
+        assert Store.meta(c, 'schema_version') == 1 and Store.meta(c, upgrades.VERSION_KEY) == '1.7.0'
+        assert not c.execute("SELECT name FROM sqlite_master WHERE name IN ('schema_migrations','event_owner')").fetchall()
+    assert json.loads((tmp_path / upgrades.STATUS_FILE).read_text('utf-8'))['status'] == 'failed'
+    with Store(tmp_path).connect() as c:
+        assert Store.meta(c, 'schema_version') == 2
+
+
+def test_current_schema_rejects_damaged_ledger(tmp_path):
+    store = Store(tmp_path)
+    with store.connect() as c:
+        c.execute('DELETE FROM schema_migrations WHERE version=2')
+    with pytest.raises(BusinessError) as error:
+        Store(tmp_path)
+    assert error.value.code == 'schema_migrations'

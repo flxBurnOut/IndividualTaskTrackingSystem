@@ -142,7 +142,7 @@ def asset_filter(c, selected):
     cte="""WITH RECURSIVE course_tree(id,selected) AS (
         SELECT e.id,CASE WHEN """+course_sql+""" THEN 1 ELSE 0 END FROM entities e WHERE e.type='course'
         UNION SELECT e.id,t.selected FROM entities e JOIN course_tree t ON e.parent_id=t.id
-        UNION SELECT e.id,t.selected FROM entities e JOIN course_tree t ON e.type='event' AND json_extract(e.data,'$.owner_id')=t.id
+        UNION SELECT e.id,t.selected FROM course_tree t CROSS JOIN entities e ON e.type='event' AND json_extract(e.data,'$.owner_id')=+t.id
     ), attached(asset,selected) AS (
         SELECT a.id,t.selected FROM entities a JOIN course_tree t ON json_extract(a.data,'$.source_owner_id')=t.id OR a.parent_id=t.id WHERE a.type='asset'
         UNION SELECT l.target_id,t.selected FROM links l JOIN course_tree t ON l.source_id=t.id
@@ -156,7 +156,7 @@ HIDDEN = """WITH RECURSIVE hidden(id) AS (
     SELECT course_id FROM academic_closures
     UNION SELECT e.id FROM entities e JOIN hidden h ON e.parent_id=h.id
           WHERE NOT EXISTS(SELECT 1 FROM academic_followups k WHERE k.entity_id=e.id)
-    UNION SELECT e.id FROM entities e JOIN hidden h ON e.type='event' AND json_extract(e.data,'$.owner_id')=h.id
+    UNION SELECT e.id FROM hidden h CROSS JOIN entities e ON e.type='event' AND json_extract(e.data,'$.owner_id')=+h.id
           WHERE NOT EXISTS(SELECT 1 FROM academic_followups k WHERE k.entity_id=e.id)
     ) SELECT id FROM hidden"""
 
@@ -168,7 +168,7 @@ def visible(c, column):
 TREE = """WITH RECURSIVE owned(id,course_id) AS (
     SELECT value,value FROM json_each(?)
     UNION SELECT e.id,o.course_id FROM entities e JOIN owned o ON e.parent_id=o.id WHERE e.archived=0
-    UNION SELECT e.id,o.course_id FROM entities e JOIN owned o ON e.type='event' AND json_extract(e.data,'$.owner_id')=o.id WHERE e.archived=0
+    UNION SELECT e.id,o.course_id FROM owned o CROSS JOIN entities e ON e.type='event' AND json_extract(e.data,'$.owner_id')=+o.id WHERE e.archived=0
 ) """
 ACTIONABLE = "e.type IN ('task','assessment','milestone','event','project') AND e.status NOT IN ('cancelled','done')"
 

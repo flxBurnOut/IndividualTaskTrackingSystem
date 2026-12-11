@@ -265,6 +265,11 @@ async def run(args):
         report['checks']['old_process_identity_verified_before_stop'] = True
         identifiers['conversation'] = seed_saved_history(data, identifiers['epoch'])
         layout, before = tables(data / 'database.sqlite3')
+        from management.schema_migrations import CURRENT_SCHEMA, MIGRATIONS, BASELINE
+        old_schema = int(dict(before['meta'])['schema_version'])
+        preserved = dict(before)
+        preserved['meta'] = sorted([(key, str(CURRENT_SCHEMA) if key == 'schema_version' else value)
+                                    for key, value in before['meta']], key=repr)
         before_files = asset_files(data)
         # Legacy builds kept a blob. Single-original builds retain the imported
         # bytes in the archive tree and retire the temporary import blob.
@@ -285,7 +290,7 @@ async def run(args):
         assert not poll['items'] and not poll['reset_required'] and poll['cursor']==state['change_cursor']
         assert set(poll['background'])=={'worker','scheduler'}
         report['checks']['startup_skips_history_and_observes_background'] = True
-        assert tables(data / 'database.sqlite3', layout)[1] == before, 'Legacy table values changed during upgrade'
+        assert tables(data / 'database.sqlite3', layout)[1] == preserved, 'Legacy table values changed during upgrade'
         assert asset_files(data) == before_files, 'Original files changed during upgrade'
         receipt = json.loads((data / 'upgrade-state.json').read_text('utf-8'))
         assert receipt['status'] == 'completed' and receipt['backup_scope'] == 'database_only'
@@ -297,11 +302,16 @@ async def run(args):
         assert snapshot.is_relative_to(data / 'upgrade-backups')
         assert digest(snapshot) == receipt['snapshot_sha256']
         assert tables(snapshot, layout)[1] == before
+        with contextlib.closing(sqlite3.connect((data/'database.sqlite3').as_uri()+'?mode=ro', uri=True)) as database:
+            assert database.execute('SELECT version,name FROM schema_migrations ORDER BY version').fetchall() == [
+                (1, BASELINE), *((n, name) for n, name, _ in MIGRATIONS)]
+        report['schema'] = {'from': old_schema, 'to': CURRENT_SCHEMA, 'ledger_verified': True}
+        assert old_schema == 1 if args.old_version == '1.7.0' else old_schema <= CURRENT_SCHEMA
         report['checks']['database_snapshot_matches_every_legacy_column'] = True
         report['checks']['epoch_revision_data_files_and_all_legacy_tables_preserved'] = True
 
         new.request('commands', 'create', {}, expect_error='client_version_mismatch')
-        assert tables(data / 'database.sqlite3', layout)[1] == before
+        assert tables(data / 'database.sqlite3', layout)[1] == preserved
         report['checks']['legacy_entrance_rejected_without_write'] = True
         report['mcp'] = await verify_mcp(new.executable, data)
         observed = new.request('query', 'runtime_status', current=True)['client_entrances']['mcp']
@@ -329,7 +339,7 @@ async def run(args):
         state = resumed.wait_ready(current=True)
         assert not marker.exists() and state['service_contract']['app_version'] == __version__
         assert state['epoch'] == identifiers['epoch'] and state['revision'] == identifiers['revision']
-        assert tables(data / 'database.sqlite3', layout)[1] == before
+        assert tables(data / 'database.sqlite3', layout)[1] == preserved
         assert asset_files(data) == before_files
         assert len(list((data / 'upgrade-backups').iterdir())) == 1, 'Ordinary restart created a second upgrade snapshot'
         cold = resumed.request('query','history_status',current=True)
