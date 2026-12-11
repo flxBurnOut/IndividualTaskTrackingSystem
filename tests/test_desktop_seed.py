@@ -349,7 +349,7 @@ def test_cli_resolution_uses_current_registration_not_leftover_version_mtime(tmp
     os.utime(old / 'codex.exe', (2_000_000_000, 2_000_000_000))
     installation = SimpleNamespace(install_location=str(current.parent.parent),
                                    executable=str(current.parent / 'ChatGPT.exe'))
-    monkeypatch.setattr(seed.codex_installation, 'discover_codex', lambda: installation)
+    monkeypatch.setattr(seed.codex_installation, 'cached_registration', lambda: installation)
     assert seed.resolve_codex_cli() == str(current / 'codex.exe')
     (current / 'codex.exe').unlink()
     with pytest.raises(seed.DesktopSeedError) as error:
@@ -364,7 +364,7 @@ def test_all_modes_use_one_cli_order_and_skip_empty_localappdata(tmp_path, monke
     monkeypatch.delenv('LOCALAPPDATA', raising=False)
     def missing():
         raise discovery.CodexInstallationError('codex_not_registered', 'synthetic')
-    monkeypatch.setattr(discovery, 'discover_codex', missing)
+    monkeypatch.setattr(discovery, 'cached_registration', missing)
     folder = tmp_path / 'OpenAI/Codex/bin/leftover'
     folder.mkdir(parents=True)
     (folder / 'codex.exe').touch()

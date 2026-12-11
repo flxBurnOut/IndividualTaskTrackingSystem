@@ -153,8 +153,16 @@ class CodexConnectionController(QObject):
         if state == 'ready' and value.get('ready') is not True:
             state = 'disconnected'
         self._details = {key: value[key] for key in ('desktop_version', 'checked_at', 'project_ready',
-            'mcp_ready', 'transport', 'queue_ready') if key in value}
-        self._set_state(state, value.get('message', ''), value.get('code', ''))
+            'mcp_ready', 'mcp_status', 'mcp_checked_at', 'desktop_open', 'capabilities', 'transport', 'queue_ready') if key in value}
+        message = value.get('message', '')
+        if value.get('transport') == 'app_server_queue':
+            desktop = {True:'已打开', False:'已关闭', None:'待核实'}[value.get('desktop_open')]
+            abilities = value.get('capabilities', {})
+            labels = [('read_progress','读进度'), ('send_message','发送'), ('withdraw_queued','撤回排队'), ('stop_started','停止已开始回合')]
+            parts = [label + ('可用' if abilities.get(key) else '不可用') for key, label in labels]
+            mcp = '最近已验证' if value.get('mcp_ready') else '待核实'
+            message = f'{message} 桌面{desktop}，MCP {mcp}。' + '、'.join(parts) + '。'
+        self._set_state(state, message, value.get('code', ''))
         self._schedule(retry=state in {'error', 'disconnected', 'unsupported'})
 
     def _probe(self):

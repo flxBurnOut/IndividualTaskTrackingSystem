@@ -13,6 +13,8 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import threading
+import time
 import subprocess
 import uuid
 
@@ -166,7 +168,7 @@ def find_cli(executable=None, installation=None):
     if executable:
         return program(executable) or program(shutil.which(executable))
     try:
-        registration = installation or discover_codex()
+        registration = installation or cached_registration()
         root = Path(registration.install_location).resolve(strict=True)
         desktop = Path(registration.executable).resolve(strict=True)
         packaged = (desktop.parent / 'resources' / 'codex.exe').resolve()
@@ -196,6 +198,42 @@ def find_cli(executable=None, installation=None):
     except OSError:
         pass
     return None
+
+
+_cache_lock = threading.Lock()
+_registration_cache = None
+
+
+def cached_registration(*, force=False):
+    """Cache both presence and absence. Explicit rechecks refresh the registration."""
+    global _registration_cache
+    with _cache_lock:
+        if force or not _registration_cache or time.monotonic() >= _registration_cache[0]:
+            try:
+                value = discover_codex()
+            except CodexInstallationError as exc:
+                value = (exc.code, exc.message)
+            _registration_cache = (time.monotonic() + 300, value)
+        value = _registration_cache[1]
+        if isinstance(value, tuple):
+            raise CodexInstallationError(*value)
+        return value
+
+
+def desktop_running(installation):
+    if not installation:
+        return None
+    import psutil
+    expected = os.path.normcase(installation.executable)
+    unknown = False
+    for p in psutil.process_iter(['name', 'exe']):
+        if (p.info['name'] or '').casefold() != Path(expected).name.casefold():
+            continue
+        path = p.info['exe']
+        if path and os.path.normcase(path) == expected:
+            return True
+        unknown |= path is None
+    return None if unknown else False
 
 
 class _GUID(ctypes.Structure):

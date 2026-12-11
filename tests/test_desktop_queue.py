@@ -12,27 +12,59 @@ from management.desktop_seed import DesktopSeedError, PlainAppServer
 THREAD = '00000000-0000-4000-8000-000000000010'
 
 
-def test_missing_old_endpoint_selects_verified_queue_without_activation(tmp_path, monkeypatch):
+def test_default_queue_reports_individual_abilities_without_legacy_or_activation(tmp_path, monkeypatch):
+    import time
     core = SimpleNamespace(root=tmp_path, query=lambda name: {'ai': {'enabled': True, 'execution_mode': 'desktop_shared'}})
     gateway = DesktopGateway(core, project_ready=lambda: True)
-    monkeypatch.setattr(gateway, '_start_worker', lambda: None)
-    missing = DesktopPipeMissing('ipc_disconnected', 'missing')
-    missing.installation = SimpleNamespace(version='future')
-    def absent(**kwargs): raise missing
-    monkeypatch.setattr(gateway, '_attach', absent)
+    registration = SimpleNamespace(version='future', executable='synthetic.exe')
+    monkeypatch.setattr('management.desktop_gateway.cached_registration', lambda **kw: registration)
+    monkeypatch.setattr('management.desktop_gateway.desktop_running', lambda inst: False)
+    monkeypatch.setattr(gateway, '_attach', lambda **kw: pytest.fail('Unexpected legacy discovery'))
     monkeypatch.setattr('management.codex_project.project_binding', lambda w: {'project_id': 'same'})
     calls = []
-    monkeypatch.setattr(queue, 'probe', lambda inst, w, binding: calls.append(binding['project_id']))
+    abilities = {'read_progress': True, 'send_message': True, 'withdraw_queued': False, 'stop_started': False}
+    def probe(inst, workspace, binding):
+        calls.append(binding['project_id'])
+        return dict(abilities)
+    monkeypatch.setattr(queue, 'probe', probe)
     monkeypatch.setattr('management.desktop_gateway.activate_codex', lambda: pytest.fail('passive status launched app'))
     status = gateway.status()
-    assert status['ready'] and status['queue_ready'] and not status['desktop_ready']
-    assert gateway.status()['transport'] == queue.TRANSPORT and calls == ['same']
-    assert gateway.connect()['ready'] and calls == ['same', 'same']
-    def mismatch(**kwargs): raise IpcIdentityError('bad_peer', 'different app')
-    monkeypatch.setattr(gateway, '_attach', mismatch)
-    assert gateway.status(force=True)['code'] == 'bad_peer' and len(calls) == 2
-    assert not gateway.status()['ready']
+    assert status['ready'] and status['queue_ready'] and status['desktop_open'] is False
+    assert status['capabilities'] == abilities and status['mcp_ready'] is None
+    core.last_mcp_observation = (time.monotonic(), 'now')
+    assert gateway.status()['mcp_ready'] and calls == ['same']
+    abilities['send_message'] = False
+    status = gateway.status(force=True)
+    assert not status['ready'] and status['capabilities']['read_progress']
     gateway.close()
+
+
+def test_waiting_history_only_scans_new_and_unseen_pages(tmp_path, monkeypatch):
+    session = queue.QueueSession(tmp_path, THREAD)
+    pages = {None: {'data':[{'id':'head','items':[]}],'nextCursor':'p2'},
+             'p2': {'data':[{'id':'old','items':[]}],'nextCursor':None}}
+    calls = []
+    def lookup(method, params):
+        calls.append(params.get('cursor'))
+        return pages[params.get('cursor')]
+    monkeypatch.setattr(session,'request',lookup)
+    assert session.find_turn('mine') is None and calls == [None, 'p2']
+    calls.clear()
+    assert session.find_turn('mine') is None and calls == [None]
+    pages[None]['data'].insert(0,{'id':'new','items':[{'type':'userMessage','clientId':'mine'}]})
+    assert session.find_turn('mine')['id']=='new'
+
+
+def test_installation_discovery_is_cached_for_idle_checks(monkeypatch):
+    from management import codex_installation as installation
+    calls = []
+    package = object()
+    monkeypatch.setattr(installation, '_registration_cache', None)
+    monkeypatch.setattr(installation,'discover_codex',lambda: calls.append(True) or package)
+    for _ in range(6):
+        assert installation.cached_registration() is package
+    assert calls == [True]
+    assert installation.cached_registration(force=True) is package and len(calls)==2
 
 
 def test_actual_queue_message_shapes_and_paginated_identity(tmp_path, monkeypatch):

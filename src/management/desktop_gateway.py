@@ -13,7 +13,7 @@ import time
 import tomllib
 import uuid
 
-from .codex_installation import activate_codex
+from .codex_installation import activate_codex, cached_registration, desktop_running, CodexInstallationError
 from .codex_ipc import (NativeDesktopIpc, DesktopPipeMissing, IpcError, IpcDisconnected, IpcTimeout,
                         IpcIdentityError, IpcProtocolError)
 from .desktop_state import ThreadSnapshot
@@ -49,7 +49,8 @@ def _invalidate_snapshot(stream):
 
 
 class DesktopGateway:
-    def __init__(self, core, *, project_ready=None):
+    def __init__(self, core, *, project_ready=None, legacy_transport=False):
+        self._legacy_transport = legacy_transport
         self.core = core
         self._project_check = project_ready
         self._condition = threading.Condition(threading.RLock())
@@ -78,7 +79,7 @@ class DesktopGateway:
             self._enabled = enabled and not self._closing
         if not enabled:
             self.invalidate()
-        else:
+        elif self._legacy_transport:
             # Begin observing even if the desktop is absent on the first check.
             # A later ordinary launch must not require a GUI polling window.
             self._start_worker()
@@ -174,13 +175,15 @@ class DesktopGateway:
             cache = self._queue_cache
             if not force and cache and cache[0] == key and time.monotonic() < cache[1]:
                 return {**base, **cache[2]}
-            result = {'transport': desktop_queue.TRANSPORT, 'desktop_version': installation.version,
+            result = {'transport': desktop_queue.TRANSPORT, 'desktop_version': getattr(installation, 'version', None),
                       'desktop_ready': False, 'queue_ready': False, 'ready': False}
             try:
                 options = {"executable": self._executable} if self._executable else {}
-                desktop_queue.probe(installation, workspace, binding, **options)
-                result.update(state='ready', queue_ready=True, ready=True, code='',
-                    message='Codex 会话队列已就绪。消息会送到原对话，打开后由 Codex 处理。')
+                abilities = desktop_queue.probe(installation, workspace, binding, **options)
+                ready = abilities['send_message']
+                result.update(state='ready' if ready else 'unsupported', queue_ready=ready, ready=ready,
+                              capabilities=abilities, code='' if ready else 'desktop_queue_unsupported',
+                              message='Codex 会话队列已就绪。' if ready else '当前队列缺少发送所需的接口。')
             except Exception as exc:
                 code = getattr(exc, 'code', 'desktop_queue_probe_failed')
                 result.update(state='unsupported' if code == 'desktop_queue_unsupported' else 'error',
@@ -199,11 +202,22 @@ class DesktopGateway:
             return {'state': 'error', 'ready': False, 'message': '暂时无法读取 Codex 连接设置。',
                     'code': getattr(exc, 'code', 'desktop_settings_unavailable'), 'checked_at': checked,
                     'project_ready': False, 'mcp_ready': None, 'mcp_config_ready': False}
-        base = {'checked_at': checked, 'project_ready': project_ready, 'mcp_ready': None,
-                'mcp_config_ready': configured, 'mcp_status': 'configured_not_verified' if configured else 'not_configured',
+        observation = getattr(self.core, 'last_mcp_observation', None)
+        recent = bool(observation and time.monotonic() - observation[0] <= 300)
+        base = {'checked_at': checked, 'project_ready': project_ready, 'mcp_ready': True if recent else None,
+                'mcp_checked_at': observation[1] if observation else None, 'desktop_open': None,
+                'capabilities': dict.fromkeys(('read_progress', 'send_message', 'withdraw_queued', 'stop_started'), False),
+                'mcp_config_ready': configured, 'mcp_status': ('verified' if recent else 'configured_not_verified' if configured else 'not_configured'),
                 'desktop_version': self._last_version}
         if not enabled or self._closing:
             return {**base, 'state': 'disabled', 'ready': False, 'message': 'Codex 桌面连接未启用。', 'code': ''}
+        if not self._legacy_transport:
+            try:
+                installation = cached_registration(force=force)
+            except CodexInstallationError:
+                installation = None
+            base['desktop_open'] = desktop_running(installation)
+            return self._queue_status(installation, base, force)
         cache = self._queue_cache
         if not force and cache and time.monotonic() < cache[1] and base['project_ready'] == bool(cache[0][2]) and self._executable == cache[0][3]:
             return {**base, **cache[2]}
@@ -246,6 +260,8 @@ class DesktopGateway:
     def connect(self):
         """Explicit user action: normal activation only when no pipe is available."""
         status = self.status(force=True)
+        if not self._legacy_transport:
+            return status
         if status.get('code') == 'desktop_queue_unsupported':
             # Older desktops only expose their endpoint while open. Give normal
             # activation a chance even when the installed CLI has no queue API.

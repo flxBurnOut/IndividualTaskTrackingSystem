@@ -413,7 +413,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
     if queue and not turn_id and intent['state'] == 'acknowledged':
         progress({'phase': 'desktop_queued'})
     forced_checkpoint = False
-    reader = None
+    reader = queue
     try:
         while True:
             if stop.is_set():
@@ -425,7 +425,6 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                     raise AIError('AI_CANCEL_DELIVERY_UNKNOWN', '已停止本地等待；Codex 是否收到这轮仍待核对，未声称远端已取消。')
                 _interrupt(gateway, thread, turn_id)
                 raise AIError('AI_CANCELLED', '本轮已取消。')
-            candidate = progress.candidate_result()
             if clock() >= deadline:
                 if queue and not turn_id:
                     from .desktop_seed import DesktopSeedError
@@ -457,7 +456,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                             reader.__enter__()
                         match = queue.find_turn(client_id, reader)
                     except (DesktopSeedError, OSError):
-                        if reader is not None:
+                        if reader is not None and reader is not queue:
                             reader.close()
                             reader = None
                 elif not queue:
@@ -487,7 +486,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                         from management.diagnostic_errors import log_failure
                         log_failure(recovered=True)
                         stored = None
-                        if reader is not None:
+                        if reader is not None and reader is not queue:
                             reader.close()
                             reader = None
                     if terminal_receipt(stored) or (observed and _status(observed) in TERMINAL):
@@ -504,7 +503,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                                       'Codex 这轮已结束，但未通过业务接口返回可核对的候选。原讨论已保留。')
             wait(.25)
     finally:
-        if reader is not None:
+        if reader is not None and reader is not queue:
             reader.close()
 
 

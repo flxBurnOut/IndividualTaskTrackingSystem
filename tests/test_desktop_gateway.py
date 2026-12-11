@@ -102,7 +102,7 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway.NativeDesktopIpc, 'connect', connect)
     monkeypatch.setattr(gateway, 'activate_codex', activate)
     monkeypatch.setattr(gateway, '_open_thread', open_thread)
-    instance = gateway.DesktopGateway(core, project_ready=lambda: True)
+    instance = gateway.DesktopGateway(core, project_ready=lambda: True, legacy_transport=True)
     yield instance, state, core
     instance.close()
 
@@ -277,7 +277,7 @@ def test_gateway_recreation_reattaches_without_activating_desktop(harness):
     first.close()
     # A fresh pipe connection to the same still-running app has a fresh client.
     state['desktop'] = Desktop(pid=42)
-    second = gateway.DesktopGateway(core, project_ready=lambda: True)
+    second = gateway.DesktopGateway(core, project_ready=lambda: True, legacy_transport=True)
     try:
         assert second.status()['ready'] and state['activations'] == 0
     finally:

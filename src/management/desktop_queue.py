@@ -36,15 +36,22 @@ def _queue_schema(executable, binary_identity):
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         directory = Path(folder) / 'v2'
+        available = {}
         for name, fields in required.items():
-            schema = json.loads((directory / (name + '.json')).read_bytes())
-            if not fields.issubset(schema.get('properties', {})) or not set(schema.get('required', ())) <= fields:
-                raise ValueError(f'Incompatible {name}')
-        for name, field in (('ThreadQueueAddResponse', 'queuedSubmission'), ('ThreadQueueListResponse', 'data'),
-                            ('ThreadQueueDeleteResponse', 'deleted'), ('ThreadTurnsListResponse', 'data')):
-            if field not in json.loads((directory / (name + '.json')).read_bytes()).get('properties', {}):
-                raise ValueError(f'Incompatible {name}')
-        return True
+            base = name.removesuffix('Params')
+            try:
+                schema = json.loads((directory / (name + '.json')).read_bytes())
+                response = json.loads((directory / (base + 'Response.json')).read_bytes())
+                field = {'ThreadQueueAdd': 'queuedSubmission', 'ThreadQueueDelete': 'deleted'}.get(base, 'data')
+                available[base] = (fields.issubset(schema.get('properties', {}))
+                                   and set(schema.get('required', ())) <= fields
+                                   and field in response.get('properties', {}))
+            except FileNotFoundError:
+                available[base] = False
+        read = available['ThreadTurnsList']
+        queue = available['ThreadQueueList']
+        return {'read_progress': read, 'send_message': queue and read and available['ThreadQueueAdd'],
+                'withdraw_queued': queue and available['ThreadQueueDelete'], 'stop_started': False}
 
 
 def probe(installation, workspace, binding, *, executable=None):
@@ -54,7 +61,7 @@ def probe(installation, workspace, binding, *, executable=None):
     executable = resolve_codex_cli(installation, executable) if executable else resolve_codex_cli(installation)
     try:
         stat = os.stat(executable)
-        _queue_schema(executable, (stat.st_mtime_ns, stat.st_size))
+        abilities = dict(_queue_schema(executable, (stat.st_mtime_ns, stat.st_size)))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise DesktopSeedError('desktop_queue_unsupported',
             '当前 Codex 未通过会话队列的接口检查。事务助手的 MCP 仍可单独检测。') from exc
@@ -68,11 +75,16 @@ def probe(installation, workspace, binding, *, executable=None):
         if not isinstance(rows, list):
             raise DesktopSeedError('desktop_queue_unsupported', 'Codex 未返回可识别的会话列表。')
         # A new project can legitimately have no conversations yet.
-        if rows and os.path.normcase(rows[0].get('cwd', '')) == os.path.normcase(str(workspace)):
+        if rows and os.path.normcase(rows[0].get('cwd', '')) == os.path.normcase(str(workspace)) and abilities['read_progress']:
+            progress = rpc.request('thread/turns/list', {'threadId': rows[0]['id'], 'limit': 1,
+                                  'sortDirection': 'desc', 'itemsView': 'notLoaded'})
+            if not isinstance(progress.get('data'), list):
+                abilities.update(read_progress=False, send_message=False)
+        if (abilities['withdraw_queued'] or abilities['send_message']) and rows and os.path.normcase(rows[0].get('cwd', '')) == os.path.normcase(str(workspace)):
             reply = rpc._exchange('thread/queue/list', {'threadId': rows[0]['id'], 'limit': 1})
             if not isinstance(reply.get('data'), list):
                 raise DesktopSeedError('desktop_queue_unsupported', 'Codex 未返回可识别的会话队列。')
-    return executable
+    return abilities
 
 
 class QueueSession(PlainAppServer):
@@ -81,6 +93,7 @@ class QueueSession(PlainAppServer):
     def __init__(self, workspace, thread_id, **options):
         super().__init__(workspace, **options)
         self.thread_id = str(uuid.UUID(thread_id))
+        self._turn_scan = {}
 
     def __enter__(self):
         super().__enter__()
@@ -130,11 +143,44 @@ class QueueSession(PlainAppServer):
 
     def find_turn(self, client_id, reader=None):
         exchange = reader.request if reader else self.request
-        params = {'limit': 8, 'sortDirection': 'desc', 'itemsView': 'full'}
-        for turn in self._pages(exchange, 'thread/turns/list', self.thread_id, params):
-            if any(isinstance(item, dict) and item.get('type') == 'userMessage' and item.get('clientId') == client_id
-                   for item in turn.get('items', [])):
-                return turn
+        # Keep the most recent observed turn and a cursor for older history.
+        # A poll rechecks the boundary itself because the newest turn can grow.
+        state = self._turn_scan.setdefault(client_id, {'tip': None, 'older': None, 'initialized': False})
+        params = {'threadId': self.thread_id, 'limit': 8, 'sortDirection': 'desc', 'itemsView': 'full'}
+        first_tip = None
+        def page(cursor):
+            reply = exchange('thread/turns/list', {**params, **({'cursor':cursor} if cursor else {})})
+            rows, following = reply.get('data'), reply.get('nextCursor')
+            if not isinstance(rows, list) or (following is not None and
+                    (not isinstance(following, str) or not following or following == cursor)):
+                raise DesktopSeedError('desktop_queue_history_limit', '回合分页未获确认。')
+            return rows, following
+        def matches(turn):
+            return any(isinstance(item, dict) and item.get('type') == 'userMessage' and item.get('clientId') == client_id
+                       for item in turn.get('items', ()))
+        cursor = None
+        for _ in range(40):
+            rows, following = page(cursor)
+            if first_tip is None and rows:
+                first_tip = rows[0]['id']
+            for turn in rows:
+                if matches(turn):
+                    return turn
+            if state['tip'] in [turn.get('id') for turn in rows] or not following:
+                break
+            if not state['initialized']:
+                state['older'] = following
+                break
+            cursor = following
+        else:
+            raise DesktopSeedError('desktop_queue_history_limit', '新回合过多，尚未核实消息身份。')
+        state.update(tip=first_tip, initialized=True)
+        if state['older']:
+            rows, following = page(state['older'])
+            for turn in rows:
+                if matches(turn):
+                    return turn
+            state['older'] = following
         return None
 
     def withdraw(self, client_id):

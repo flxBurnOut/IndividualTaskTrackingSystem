@@ -65,7 +65,7 @@ class Gateway:
         return {'resultType': 'success', 'result': {'result': {'turn': {'id': TURN}}}}
 
 
-class DesktopQueue:
+class DesktopQueue(Reader):
     def __init__(self):
         self.sent = []
         self.match = self.on_send = None

@@ -332,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
                 background = self.server.background
                 if background is not None:
                     value['background'] = background.health()
+            if verified and self.headers.get(ENTRANCE_HEADER) == 'mcp':
+                self.server.core.last_mcp_observation = (time.monotonic(), now())
             self.send_json(value)
         except Exception as error:
             if hasattr(error, 'code') and hasattr(error, 'message'):
