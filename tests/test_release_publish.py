@@ -4,9 +4,13 @@ from pathlib import Path
 
 import pytest
 
-SPEC = importlib.util.spec_from_file_location('release_publish_test', Path(__file__).resolve().parents[1] / 'packaging/publish.py')
+SCRIPTS = Path(__file__).resolve().parents[1] / 'packaging'
+SPEC = importlib.util.spec_from_file_location('release_publish_test', SCRIPTS / 'publish.py')
 PUBLISH = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(PUBLISH)
+# A script normally resolves its sibling modules relative to its own directory.
+with pytest.MonkeyPatch.context() as patch:
+    patch.syspath_prepend(str(SCRIPTS))
+    SPEC.loader.exec_module(PUBLISH)
 
 
 def test_publish_rejects_a_repository_other_than_origin(monkeypatch):
