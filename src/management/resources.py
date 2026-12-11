@@ -14,6 +14,7 @@ import io
 import json
 import mimetypes
 import os
+from .path_safety import first_link
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -61,9 +62,8 @@ def _archive_path(path: Path, *, file: bool = False) -> Path:
 def _plain_path(path: str | Path, *, file: bool = False) -> Path:
     """Reject links/reparse junctions before resolve can hide them."""
     path = Path(path).absolute()
-    for part in [*reversed(path.parents), path]:
-        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
-            raise ResourceError("UNSAFE_PATH", "符号链接或目录连接不能作为资源路径。")
+    if first_link(path) is not None:
+        raise ResourceError("UNSAFE_PATH", "符号链接或目录连接不能作为资源路径。")
     if file and (not path.is_file() or not stat.S_ISREG(path.stat().st_mode)):
         raise ResourceError("NOT_A_FILE", "资源必须是存在的普通文件。")
     return path

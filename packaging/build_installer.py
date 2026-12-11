@@ -21,6 +21,7 @@ import sys
 import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workflow import runtime_directory, version_directory
+from management.path_safety import first_link
 from runtime_resources import ssl_policy_file, SSL_POLICY_MEMBER
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,9 +40,9 @@ def digest(path: Path) -> str:
 
 def plain_path(path: Path) -> Path:
     path = path.absolute()
-    for entry in (path, *path.parents):
-        if entry.is_symlink() or entry.is_junction():
-            raise ValueError(f"Linked build paths are not accepted: {entry}")
+    linked = first_link(path)
+    if linked is not None:
+        raise ValueError(f"Linked build paths are not accepted: {linked}")
     return path.resolve()
 
 

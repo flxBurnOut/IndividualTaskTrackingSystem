@@ -15,6 +15,7 @@ from . import desktop_dispatch as journal
 from . import desktop_queue
 from .ai import AIError, INSTRUCTIONS, _image_inputs, _discussion_title, _settings
 from .ai_commands import CANDIDATE_COMMANDS
+from .provider_history import canonical_uuid, exact_turn, HistoryIncomplete
 from .storage import encode, now
 
 CONTRACT = 'desktop_mcp_v3'
@@ -32,11 +33,8 @@ def instructions():
 
 
 def _uuid(value):
-    try:
-        if not isinstance(value, str) or str(uuid.UUID(value)) != value:
-            raise ValueError()
-    except (ValueError, AttributeError):
-        raise AIError('AI_BINDING_CONFLICT', '已保存的 Codex 任务标识无效，未创建替代会话。') from None
+    if not canonical_uuid(value):
+        raise AIError('AI_BINDING_CONFLICT', '已保存的 Codex 任务标识无效，未创建替代会话。')
     return value
 
 
@@ -119,22 +117,10 @@ def recover(core, c):
 
 
 def _stored_turn(reader, thread, turn_id):
-    cursor, seen = None, set()
-    for _ in range(40):
-        params = {'threadId': thread, 'limit': 50, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}
-        if cursor:
-            params['cursor'] = cursor
-        page = reader.request('thread/turns/list', params)
-        for turn in page.get('data', []):
-            if turn.get('id') == turn_id:
-                return turn
-        cursor = page.get('nextCursor')
-        if not cursor:
-            return None
-        if not isinstance(cursor, str) or cursor in seen:
-            break
-        seen.add(cursor)
-    raise AIError('AI_HISTORY_LIMIT', '尚未完整核对这轮的已保存状态，原任务已保留。')
+    try:
+        return exact_turn(reader,thread,turn_id)
+    except HistoryIncomplete as error:
+        raise AIError('AI_HISTORY_LIMIT','尚未完整核对这轮的已保存状态，原任务已保留。') from error
 
 
 def generate(core, job, value, settings, cancel, stop, progress, *,

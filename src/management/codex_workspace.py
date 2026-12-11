@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from .path_safety import first_link
 from pathlib import Path
 import re
 import sys
@@ -102,7 +103,7 @@ def mcp_config(data_dir, installed_executable=None) -> str:
 
 
 def _assert_plain(path: Path) -> None:
-    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+    if first_link(path, parents=False) is not None:
         raise WorkspaceError(f"对话工作区包含链接路径，未修改：{path}")
 
 

@@ -107,8 +107,9 @@ def test_parallel_pytest_isolates_each_group_and_reports_failure(tmp_path):
     assert sorted(sum(groups,[]))==selections
     with workflow.TestRun('parallel',root=tmp_path) as run:
         run.prepare()
-        codes, records=execute(tmp_path,run,[],2,dict(os.environ),io.StringIO(),{})
-        assert sorted(codes)==[0,0,1] and len(records)==3
+        output=io.StringIO()
+        codes, records=execute(tmp_path,run,[],2,dict(os.environ),output,{})
+        assert sorted(codes)==[0,0,1] and len(records)==3, output.getvalue()
         outputs=[path.read_text().splitlines() for path in run.folder.glob('parallel-reports/worker-*/seen')]
         for column in zip(*outputs,strict=True):
             assert len(set(column))==3 and all(Path(item).is_relative_to(run.work) for item in column)

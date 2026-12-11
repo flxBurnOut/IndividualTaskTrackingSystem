@@ -18,8 +18,7 @@ MAX_NEW_TURNS = 128
 _STATUSES = frozenset({'completed', 'interrupted', 'failed', 'inProgress'})
 
 
-class _HistoryIncomplete(RuntimeError):
-    pass
+from .provider_history import HistoryIncomplete as _HistoryIncomplete, turn_pages
 
 
 def _finished(turn):
@@ -42,30 +41,13 @@ def _turn(value):
     return value
 
 
-def _page(value):
-    if type(value) is not dict or type(value.get('data')) is not list or len(value['data']) > 500:
-        raise _HistoryIncomplete()
-    cursor = value.get('nextCursor')
-    if cursor is not None and (not isinstance(cursor, str) or not cursor or len(cursor) > 8192):
-        raise _HistoryIncomplete()
-    return value['data'], cursor
-
-
 def _after_baseline(reader, thread, baseline, check):
     """Newest-first official ordering; never infer an absent baseline's position."""
-    cursor, cursors, identities, newer = None, set(), set(), []
-    for _ in range(MAX_TURN_PAGES):
-        check()
-        params = {'threadId': thread, 'limit': 50, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}
-        if cursor is not None:
-            params['cursor'] = cursor
-        data, following = _page(reader.request('thread/turns/list', params))
-        for value in data:
+    newer = []
+    for rows in turn_pages(reader,thread,max_pages=MAX_TURN_PAGES,check=check,strict_ids=True):
+        for value in rows:
             value = _turn(value)
             ident = value['id']
-            if ident in identities:
-                raise _HistoryIncomplete()
-            identities.add(ident)
             if ident == baseline:
                 if not _finished(value):
                     raise _HistoryIncomplete()
@@ -73,10 +55,6 @@ def _after_baseline(reader, thread, baseline, check):
             newer.append(value)
             if len(newer) > MAX_NEW_TURNS:
                 raise _HistoryIncomplete()
-        if following is None or following in cursors:
-            raise _HistoryIncomplete()
-        cursors.add(following)
-        cursor = following
     raise _HistoryIncomplete()
 
 
@@ -93,19 +71,9 @@ def _has_compaction(reader, thread, turn, check):
 
     if turn.get('itemsView') == 'full':
         return any(marker(item) for item in turn['items'])
-    cursor, seen, identities = None, set(), set()
-    for _ in range(MAX_TURN_PAGES):
-        check()
-        params = {'threadId': thread, 'limit': 10,
-                  'sortDirection': 'desc', 'itemsView': 'full'}
-        if cursor is not None:
-            params['cursor'] = cursor
-        data, following = _page(reader.request('thread/turns/list', params))
-        for entry in data:
+    for rows in turn_pages(reader,thread,max_pages=MAX_TURN_PAGES,limit=10,view='full',check=check,strict_ids=True):
+        for entry in rows:
             entry = _turn(entry)
-            if entry['id'] in identities:
-                raise _HistoryIncomplete()
-            identities.add(entry['id'])
             if entry['id'] != turn['id']:
                 continue
             if (entry.get('itemsView') != 'full'
@@ -115,12 +83,6 @@ def _has_compaction(reader, thread, turn, check):
                 # prove completion. Re-read both on the next observation pass.
                 raise _HistoryIncomplete()
             return any(marker(item) for item in entry['items'])
-        if following is None:
-            raise _HistoryIncomplete()
-        if following in seen:
-            raise _HistoryIncomplete()
-        seen.add(following)
-        cursor = following
     raise _HistoryIncomplete()
 
 

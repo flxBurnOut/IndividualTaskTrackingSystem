@@ -478,7 +478,7 @@ def test_internal_fault_records_location_and_excludes_private_arguments(bounded_
                 'epoch': state['epoch'], 'payload': {'type': 'task', 'title': 'Synthetic'}}
     status, value, _ = raw_post(live.client, json.dumps(envelope).encode(), path='/v1/commands/create')
     assert status == 500 and value['error']['code'] == 'internal_error'
-    assert 'in unexpected' in caplog.text and 'core.py:' in caplog.text
+    assert 'in unexpected' in caplog.text and 'core_commands.py:' in caplog.text
     assert 'private-fixture-secret' not in caplog.text + str(value)
     assert live.client.state()['revision'] == state['revision']
     status, value, _ = raw_post(live.client, b'{}', path='/v1/commands/create')

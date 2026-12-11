@@ -23,9 +23,9 @@ def open_thread(thread_id: str) -> None:
     os.startfile(url)
 
 
-def open_workspace(workspace: str) -> None:
+def open_workspace(workspace: str, *, require_existing=True) -> None:
     path = Path(workspace)
-    if not path.is_absolute() or not path.is_dir():
+    if not path.is_absolute() or (require_existing and not path.is_dir()):
         raise ValueError('Codex 对话项目目录不存在，请在设置中重新连接。')
     if os.name != 'nt':
         raise OSError('此入口需要 Windows 上已安装的 Codex 桌面应用。')

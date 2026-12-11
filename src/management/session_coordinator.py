@@ -4,6 +4,7 @@ Operational records never advance the business revision. Candidate application
 still uses Core's epoch/revision checks and the shared command registry.
 """
 from __future__ import annotations
+from .provider_history import canonical_uuid
 from .desktop_jobs import is_managed
 import json
 import hashlib
@@ -395,7 +396,7 @@ def native_binding(core, provider_thread_id):
     """Resolve the MCP caller supplied by Codex, never a model's scope guess."""
     import uuid
     try:
-        if not isinstance(provider_thread_id, str) or str(uuid.UUID(provider_thread_id)) != provider_thread_id:
+        if not canonical_uuid(provider_thread_id):
             raise ValueError()
     except (ValueError, AttributeError):
         raise BusinessError('conversation_caller_invalid', '缺少有效的 Codex 调用会话身份。') from None
@@ -438,7 +439,7 @@ def handle_native(core, action, payload):
         import uuid
         turn = payload['provider_turn_id']
         try:
-            if not isinstance(turn, str) or str(uuid.UUID(turn)) != turn:
+            if not canonical_uuid(turn):
                 raise ValueError()
         except (ValueError, AttributeError):
             raise BusinessError('conversation_caller_invalid', 'Codex 调用轮次无效。') from None

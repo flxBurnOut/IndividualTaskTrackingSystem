@@ -8,7 +8,7 @@ from __future__ import annotations
 from .desktop_jobs import is_managed
 import json
 import time
-import uuid
+from .provider_history import canonical_uuid as _uuid, exact_turn, HistoryIncomplete
 
 from .desktop_seed import PlainAppServer
 from .native_desktop import terminal_receipt
@@ -16,13 +16,6 @@ from .storage import encode, now
 
 READ_BUDGET_SECONDS = 15
 MAX_PAGES = 8
-
-
-def _uuid(value):
-    try:
-        return isinstance(value, str) and str(uuid.UUID(value)) == value
-    except (ValueError, AttributeError):
-        return False
 
 
 def _binding(core, c, expected):
@@ -64,32 +57,13 @@ def _binding(core, c, expected):
 
 
 def _read_exact(reader, thread_id, turn_id, deadline):
-    cursor, seen_cursors, seen_turns = None, set(), set()
-    for _ in range(MAX_PAGES):
+    def within_deadline():
         if time.monotonic() >= deadline:
-            return None
-        params = {'threadId': thread_id, 'limit': 50, 'sortDirection': 'desc', 'itemsView': 'notLoaded'}
-        if cursor is not None:
-            params['cursor'] = cursor
-        page = reader.request('thread/turns/list', params)
-        if type(page) is not dict or type(page.get('data')) is not list or len(page['data']) > 500:
-            return None
-        match = None
-        for turn in page['data']:
-            if type(turn) is not dict or not _uuid(turn.get('id')) or turn['id'] in seen_turns:
-                return None
-            seen_turns.add(turn['id'])
-            if turn['id'] == turn_id:
-                match = turn
-        if match is not None:
-            return match
-        cursor = page.get('nextCursor')
-        if cursor is None:
-            return None
-        if not isinstance(cursor, str) or not cursor or len(cursor) > 8192 or cursor in seen_cursors:
-            return None
-        seen_cursors.add(cursor)
-    return None
+            raise HistoryIncomplete('Turn read timed out')
+    try:
+        return exact_turn(reader,thread_id,turn_id,max_pages=MAX_PAGES,check=within_deadline,strict_ids=True)
+    except HistoryIncomplete:
+        return None
 
 
 def check_native_turns(core, jobs):

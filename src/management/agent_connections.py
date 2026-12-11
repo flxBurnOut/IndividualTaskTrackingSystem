@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import os
+from .path_safety import first_link
 from pathlib import Path
 import stat
 import tomllib
@@ -51,9 +52,8 @@ def _plain_target(path):
     target = Path(path).expanduser().absolute()
     if target.name != 'mcp_config.json':
         raise WorkspaceError('请选择客户端的 mcp_config.json；其他格式请复制配置后手动添加。')
-    for item in (target, *target.parents):
-        if item.is_symlink() or item.is_junction():
-            raise WorkspaceError('配置路径包含链接，已保留原文件；请选择实际配置文件。')
+    if first_link(target) is not None:
+        raise WorkspaceError('配置路径包含符号链接或目录联接，未修改。')
     if target.exists():
         info = target.stat()
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:

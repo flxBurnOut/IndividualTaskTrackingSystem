@@ -1,6 +1,7 @@
 """Route MCP calls using transport metadata, never model-supplied identities."""
 from __future__ import annotations
 
+from .provider_history import canonical_uuid
 from collections.abc import Mapping
 from contextvars import ContextVar
 import json
@@ -54,7 +55,7 @@ class DiscussionRouting:
             return None
         try:
             value = meta['threadId']
-            if not isinstance(value, str) or len(value) > 64 or str(uuid.UUID(value)) != value:
+            if not canonical_uuid(value):
                 raise ValueError()
             return value
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -101,7 +102,7 @@ class DiscussionRouting:
             if not isinstance(nested, Mapping):
                 raise ValueError()
             value = nested['turn_id']
-            if not isinstance(value, str) or len(value) > 64 or str(uuid.UUID(value)) != value:
+            if not canonical_uuid(value):
                 raise ValueError()
             if 'thread_id' in nested and nested['thread_id'] != self.thread_id(required=True):
                 raise ValueError()

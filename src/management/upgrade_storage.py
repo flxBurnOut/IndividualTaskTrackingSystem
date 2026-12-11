@@ -10,6 +10,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+from .path_safety import first_link
 from pathlib import Path
 import re
 import sqlite3
@@ -38,7 +39,7 @@ def _version(value):
 
 def _plain(path):
     """Do not send automatic recovery files through a user-created junction."""
-    if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+    if first_link(path, parents=False) is not None:
         raise BusinessError('upgrade_path', '升级保护目录不能是符号链接或目录联接；原资料未修改。')
     return path
 

@@ -1,6 +1,7 @@
 """Authenticated bounded loopback transport for the shared business service."""
 from __future__ import annotations
 
+from .provider_history import canonical_uuid
 import hmac
 import errno
 from contextlib import contextmanager
@@ -75,7 +76,7 @@ class Server(ThreadingHTTPServer):
             # Caller labels are diagnostics only, never authority or conversation IDs.
             instance = headers.get(CLIENT_ID_HEADER, '')
             try:
-                valid_instance = str(uuid.UUID(instance)) == instance
+                valid_instance = canonical_uuid(instance)
             except (ValueError, TypeError, AttributeError):
                 valid_instance = False
             if valid_instance:

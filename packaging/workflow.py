@@ -14,6 +14,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
+from management.path_safety import first_link
 from management.runtime import OwnerLock
 
 
@@ -40,9 +41,9 @@ def checked_path(path, parent, *, allow_parent=False):
     path = Path(path).absolute()
     if not path.is_relative_to(parent) or (path == parent and not allow_parent):
         raise ValueError('Path is outside the selected workspace: ' + str(path))
-    for item in (path, *path.parents):
-        if item.is_symlink() or item.is_junction():
-            raise ValueError('Linked workspace path: ' + str(item))
+    linked = first_link(path)
+    if linked is not None:
+        raise ValueError('Linked workspace path: ' + str(linked))
     resolved = path.resolve()
     if not resolved.is_relative_to(parent.resolve()) or (resolved == parent.resolve() and not allow_parent):
         raise ValueError('Resolved path escapes workspace')

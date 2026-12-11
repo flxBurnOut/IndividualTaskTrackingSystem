@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import stat
+from .path_safety import first_link
 from pathlib import Path
 
 
@@ -75,11 +76,8 @@ def require_beta_dir(data_dir):
             raise ValueError('outside Beta workspace')
         # Do not let an apparently local directory, discovery file or SQLite
         # hard link redirect this distribution into the daily-use installation.
-        for path in (selected, *selected.parents):
-            if path == workspace:
-                break
-            if path.is_symlink() or path.is_junction():
-                raise ValueError('linked data directory')
+        if first_link(selected, stop_before=workspace) is not None:
+            raise ValueError('linked data directory')
         if root.exists():
             for path in root.iterdir():
                 try:

@@ -11,13 +11,8 @@ TRANSIENT={'AI_DISCONNECTED','AI_TIMEOUT','AI_SHARED_NOT_READY','AI_CONVERSATION
 
 def read_turn(rpc,thread_id,turn_id):
     """Bounded provider history, never includeTurns=True for long conversations."""
-    cursor=None
-    while True:
-        page=rpc.request('thread/turns/list',{'threadId':thread_id,'cursor':cursor,'limit':50,'sortDirection':'desc','itemsView':'notLoaded'})
-        for turn in page.get('data',[]):
-            if turn.get('id')==turn_id:return turn
-        cursor=page.get('nextCursor')
-        if not cursor:return None
+    from .provider_history import exact_turn
+    return exact_turn(rpc,thread_id,turn_id)
 
 
 def compact(rpc,report,progress):

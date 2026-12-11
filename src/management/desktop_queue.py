@@ -142,19 +142,18 @@ class QueueSession(PlainAppServer):
         raise DesktopSeedError('desktop_queue_history_limit', '未能完整核对这条消息的记录。')
 
     def find_turn(self, client_id, reader=None):
-        exchange = reader.request if reader else self.request
+        from .provider_history import HistoryIncomplete, page as history_page
+        reader = reader or self
         # Keep the most recent observed turn and a cursor for older history.
         # A poll rechecks the boundary itself because the newest turn can grow.
         state = self._turn_scan.setdefault(client_id, {'tip': None, 'older': None, 'initialized': False})
-        params = {'threadId': self.thread_id, 'limit': 8, 'sortDirection': 'desc', 'itemsView': 'full'}
         first_tip = None
         def page(cursor):
-            reply = exchange('thread/turns/list', {**params, **({'cursor':cursor} if cursor else {})})
-            rows, following = reply.get('data'), reply.get('nextCursor')
-            if not isinstance(rows, list) or (following is not None and
-                    (not isinstance(following, str) or not following or following == cursor)):
-                raise DesktopSeedError('desktop_queue_history_limit', '回合分页未获确认。')
-            return rows, following
+            try:
+                return history_page(reader, self.thread_id, cursor, limit=8, view='full')
+            except HistoryIncomplete as exc:
+                raise DesktopSeedError('desktop_queue_history_limit', '回合分页未获确认。') from exc
+
         def matches(turn):
             return any(isinstance(item, dict) and item.get('type') == 'userMessage' and item.get('clientId') == client_id
                        for item in turn.get('items', ()))

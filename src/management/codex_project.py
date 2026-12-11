@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import threading
 import time
-from urllib.parse import urlencode
 import tomllib
 import uuid
 
@@ -76,9 +75,9 @@ def open_desktop_workspace(workspace):
     """Use the application's registered OS protocol; opens an empty composer."""
     if os.name != 'nt':
         raise _error('当前桌面项目接入只支持 Windows。')
-    url = 'codex://new?' + urlencode({'path': str(Path(workspace).resolve())})
+    from .codex_links import open_workspace
     try:
-        os.startfile(url)
+        open_workspace(Path(workspace).resolve(), require_existing=False)
     except OSError as exc:
         raise _error('无法打开 Codex 桌面应用，请安装并启动 Codex 后重新保存设置。') from exc
 

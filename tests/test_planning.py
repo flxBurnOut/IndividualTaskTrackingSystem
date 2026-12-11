@@ -196,7 +196,7 @@ def test_huge_recurring_range_reports_incomplete_coverage(core, monkeypatch):
 def test_same_millisecond_feedback_uses_insert_order_not_random_id(core, monkeypatch):
     event = create(core, 'event', data={'date': '2030-01-03', 'event_kind': 'exam'})
     rule(core, 'warning', target_types=['event'])
-    import management.core as core_module
+    import management.core_records as core_module
     ids = iter(['ffffffff-ffff-4fff-8fff-ffffffffffff', '00000000-0000-4000-8000-000000000001', '11111111-1111-4111-8111-111111111111'])
     monkeypatch.setattr(core_module, 'new_id', lambda: next(ids))
     first = feedback(core, event, '2030-01-03', {'attendance': 'attended'})
