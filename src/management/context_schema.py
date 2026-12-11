@@ -60,6 +60,8 @@ def initialize(c):
     ''')
     if 'indexed_chunks' not in {r[1] for r in c.execute('PRAGMA table_info(context_sources)')}:
         c.execute('ALTER TABLE context_sources ADD COLUMN indexed_chunks INTEGER NOT NULL DEFAULT 0')
+    if 'read_mode' not in {r[1] for r in c.execute('PRAGMA table_info(context_operations)')}:
+        c.execute("ALTER TABLE context_operations ADD COLUMN read_mode TEXT NOT NULL DEFAULT 'resumable'")
     if 'tool_calls' not in {r[1] for r in c.execute('PRAGMA table_info(context_operations)')}:
         c.execute('ALTER TABLE context_operations ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0')
     columns={r[1] for r in c.execute('PRAGMA table_info(context_queries)')}

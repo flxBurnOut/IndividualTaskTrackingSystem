@@ -15,12 +15,12 @@ STATE=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=Tr
 def register_tools(server,query,*,bound=False):
     if not bound:
         @server.tool(annotations=READ,structured_output=True)
-        def prepare_context(goal:str,scope:dict[str,Any]|None=None,source_ids:list[str]|None=None,operation_id:str|None=None)->dict[str,Any]:
-            """Open a small goal/index envelope; resume with operation_id.
+        def prepare_context(goal:str,scope:dict[str,Any]|None=None,source_ids:list[str]|None=None,operation_id:str|None=None,read_mode:str="resumable")->dict[str,Any]:
+            """Open a goal/index envelope. Use single for a one-shot read or resumable for ongoing work. Resume with operation_id.
             Follow the returned mode and next_action; never choose another mode
             or create a replacement operation to bypass a bound matter.
             Does not launch a model, copy the database or write business facts."""
-            return query('prepare_context',goal=goal,scope=scope or {'kind':'general'},source_ids=source_ids or [],operation_id=operation_id)
+            return query('prepare_context',goal=goal,scope=scope or {'kind':'general'},source_ids=source_ids or [],operation_id=operation_id,read_mode=read_mode)
 
     @server.tool(annotations=READ,structured_output=True)
     def query_context(operation_id:str,collection:str,filters:dict[str,Any]|None=None,cursor:str|None=None,limit:int=80,view:str="results")->dict[str,Any]:

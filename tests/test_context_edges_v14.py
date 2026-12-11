@@ -292,11 +292,87 @@ def test_single_medium_candidate_is_fragmented_and_cache_lifecycle_bounded(tmp_p
     assert json.loads(''.join(parts))['payload']==payload
     with core.store.connect() as c:c.execute("UPDATE context_operations SET updated_at='2000-01-01' WHERE id=?",(op,))
     prune_caches(core)
+    assert core.query('history_status')['archived_reads']==1
+    assert core.query('candidate_actions',operation_id=op,offset=0)['json_fragment']==parts[0]
     with core.store.connect() as c:
-        assert c.execute('SELECT count(*) FROM context_reads WHERE operation_id=?',(op,)).fetchone()[0]==0
-        assert c.execute('SELECT last_page FROM context_queries WHERE operation_id=?',(op,)).fetchone()[0] is None
+        assert c.execute('SELECT count(*) FROM context_reads WHERE operation_id=?',(op,)).fetchone()[0]==1
+        assert c.execute('SELECT last_page FROM context_queries WHERE operation_id=?',(op,)).fetchone()[0] is not None
         assert c.execute('SELECT count(*) FROM context_actions WHERE operation_id=?',(op,)).fetchone()[0]==1
 
+
+
+
+def test_context_archive_preserves_progress_and_reopens_original_id(tmp_path):
+    core=Core(tmp_path/'data')
+    single=core.query('prepare_context',goal='Quick look',read_mode='single')
+    assert single['phase']=='idle' and single['read_mode']=='single'
+    for n in range(3):
+        command(core,'create',{'type':'task','title':f'Task {n}'})
+    op=single['operation_id']
+    first=next_page(core,op,'tasks',limit=1)
+    cursor=first['next_cursor']
+    assert cursor
+    recent=open_context(core)['operation_id']
+    simple=open_context(core)['operation_id']
+    with core.store.connect() as c:
+        assert c.execute('SELECT phase FROM context_operations WHERE id=?',(op,)).fetchone()[0]=='reading'
+        c.execute("UPDATE context_operations SET updated_at=datetime('now','-8 days') WHERE id IN (?,?)",(simple,op))
+    assert core.query('history_status')['eligible_reads']==1
+    assert command(core,'archive_history',{'limit':10})['reads']==1
+    assert command(core,'restore_context_read',{'operation_id':simple})['restored']
+    with core.store.connect() as c:
+        c.execute("UPDATE context_operations SET updated_at=datetime('now','-31 days') WHERE id=?",(op,))
+        c.execute("UPDATE context_operations SET updated_at='2000-01-01',job_id='bound' WHERE id=?",(recent,))
+    assert command(core,'archive_history',{'limit':10})['reads']==1
+    assert core.query('history_status')['items'][0]['id']==op
+    assert next_page(core,op,'tasks',limit=1)==first
+    second=next_page(core,op,'tasks',limit=1,cursor=cursor)
+    assert second['items'][0]['id']!=first['items'][0]['id']
+    assert next_page(core,op,'tasks',limit=1,cursor=second['next_cursor'])['next_cursor'] is None
+    with core.store.connect() as c:
+        assert c.execute('SELECT phase FROM context_operations WHERE id=?',(op,)).fetchone()[0]=='idle'
+    assert core.query('history_status')['archived_reads']==0
+
+
+
+def test_bad_archive_keeps_original_blob_and_failed_restore_has_no_receipt(tmp_path):
+    core=Core(tmp_path/'data')
+    op=open_context(core)['operation_id']
+    with core.store.connect() as c:
+        c.execute("UPDATE context_operations SET updated_at='2000-01-01' WHERE id=?",(op,))
+    command(core,'archive_history',{})
+    with core.store.connect() as c:
+        c.execute("UPDATE context_archives SET payload=X'00' WHERE id=?",(op,))
+    state=core.query('state')
+    request_id=str(uuid.uuid4())
+    with pytest.raises(BusinessError) as error:
+        core.command('restore_context_read',{'operation_id':op},request_id=request_id,
+                     epoch=state['epoch'],expected_revision=state['revision'])
+    assert error.value.code=='archive_invalid'
+    assert core.query('history_status')['archived_reads']==1
+    assert not core.query('receipt',request_id=request_id)['found']
+
+
+def test_cold_receipt_replay_and_change_history_are_identical(tmp_path):
+    core=Core(tmp_path/'data')
+    state=core.query('state')
+    payload={'type':'task','title':'Once'}
+    args={'request_id':str(uuid.uuid4()),'epoch':state['epoch'],'expected_revision':state['revision']}
+    created=core.command('create',payload,**args)
+    with core.store.connect() as c:
+        for table in ('changes','receipts'):
+            c.execute(f"UPDATE {table} SET created_at='2000-01-01' WHERE request_id=?",(args['request_id'],))
+    before=core.query('changes')
+    receipt=core.query('receipt',request_id=args['request_id'])
+    assert command(core,'archive_history',{'limit':50})=={'reads':0,'changes':1,'receipts':1}
+    assert core.query('receipt',request_id=args['request_id'])==receipt
+    assert core.query('changes')==before
+    replay=core.command('create',payload,**args)
+    assert replay['replayed'] and replay['result']==created['result']
+    with pytest.raises(BusinessError,match='同一请求编号'):
+        core.command('create',{**payload,'title':'Changed'},**args)
+    assert core.query('get',id=created['result']['entity']['id'])['history'][0]['request_id']==args['request_id']
+    assert command(core,'archive_history',{'limit':50})=={'reads':0,'changes':0,'receipts':0}
 
 
 def test_action_description_fragments_pin_the_schema_version(tmp_path,monkeypatch):

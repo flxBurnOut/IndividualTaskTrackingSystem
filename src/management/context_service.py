@@ -177,7 +177,11 @@ def _count(core,c,op,name,params=None):
     return c.execute('SELECT count(*) FROM entities e WHERE '+where,args).fetchone()[0]
 
 
-def create(core,c,*,scope,goal,job_id=None,sources=(),selected=(),identifier=None):
+def create(core,c,*,scope,goal,job_id=None,sources=(),selected=(),identifier=None,read_mode='resumable'):
+    if read_mode not in ('single','resumable'):
+        raise BusinessError('validation','读取方式需要 single 或 resumable。')
+    if job_id:
+        read_mode = 'resumable'
     if not isinstance(goal,str) or not goal.strip(): raise BusinessError('validation','请提供本次目标。')
     if not isinstance(scope,dict) or set(scope)-{'kind','date','entity_id','conversation_id','source_owner_scope','analyze_materials'}: raise BusinessError('context_scope','范围格式无效。')
     scope = dict(scope)
@@ -190,8 +194,9 @@ def create(core,c,*,scope,goal,job_id=None,sources=(),selected=(),identifier=Non
     dt.date.fromisoformat(scope['date'])
     if scope.get('entity_id'): core.store.get(c,scope['entity_id'])
     identifier = identifier or new_id(); stamp=now()
-    c.execute("""INSERT INTO context_operations(id,epoch,scope,goal,job_id,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?)""",(identifier,core.store.meta(c,'epoch'),encode(scope),goal,job_id,stamp,stamp))
+    c.execute("""INSERT INTO context_operations(id,epoch,scope,goal,job_id,created_at,updated_at,read_mode,phase)
+        VALUES (?,?,?,?,?,?,?,?,?)""",(identifier,core.store.meta(c,'epoch'),encode(scope),goal,job_id,stamp,stamp,
+                                      read_mode,'idle' if read_mode == 'single' else 'reading'))
     scope.setdefault('analyze_materials',bool(sources or selected))
     # Persist the default in the operational scope too.
     c.execute('UPDATE context_operations SET scope=? WHERE id=?',(encode(scope),identifier))
@@ -222,7 +227,7 @@ def envelope(core,c,op):
         'special_items':['@plan_request','@daily_review','@schedule','@capabilities','@history','@goal'],
         'readers':sorted(QUERY_NAMES-{'prepare_context'}),'page_bytes':PAGE_BYTES,
         'coverage':'Indexes only; no record body or material has been read by the model.',
-        'stage':op['stage'],'checkpoint':op['checkpoint'],
+        'stage':op['stage'],'checkpoint':op['checkpoint'],'read_mode':op['read_mode'],'phase':op['phase'],
         'instructions':'先查询与目标相关的记录，按 next_cursor 继续；详情用 read_context_item。计划必须核对完整 deadlines、rules、events 和当前计划；入选事项的 dependencies 入口提供前置、后置及实际完成状态，须完整读取。资料优先 read_material_batch 并 checkpoint_context_batch；详情与集合可用 read_context_batch。逐项保留来源和续读位置，检查点不修改业务。',
         **continuation_state(op)}
     if size(result)>ENVELOPE_BYTES: raise BusinessError('context_envelope','上下文索引扩展过大，请检查已注册集合。')
@@ -697,13 +702,16 @@ def handle(core,name,p):
     if identifier:
         with core.store.lock,core.store.connect() as c:
             c.execute('BEGIN IMMEDIATE')
+            if not c.execute('SELECT 1 FROM context_operations WHERE id=?',(identifier,)).fetchone():
+                from .history_archive import restore_if_archived
+                restore_if_archived(core, c, identifier)
             op=_operation(core,c,identifier)
             if not op['job_id'] and op['phase'] in {'checkpointed','budget_stop'}:
                 # Upgrade compatibility, not proof of host compaction: retain
                 # operation, evidence, versions, cursors, checkpoint and counters.
                 c.execute("UPDATE context_operations SET phase='reading',updated_at=? WHERE id=?",(now(),identifier))
-            c.execute('UPDATE context_operations SET delivered_bytes=delivered_bytes+?,tool_calls=tool_calls+1 WHERE id=?',
-                      (size(p),identifier))
+            c.execute('UPDATE context_operations SET delivered_bytes=delivered_bytes+?,tool_calls=tool_calls+1,updated_at=? WHERE id=?',
+                      (size(p),now(),identifier))
             c.commit()
     try:
         return _handle(core,name,p)
@@ -725,6 +733,13 @@ def _stop_budget(core, identifier, *, required=False):
         try:
             op=_operation(core,c,identifier)
             if not op['job_id']:
+                if op['read_mode'] == 'single' and op['phase'] in ('reading','idle'):
+                    pending = c.execute("""SELECT EXISTS(SELECT 1 FROM context_queries WHERE operation_id=? AND complete=0)
+                        OR EXISTS(SELECT 1 FROM context_parts WHERE operation_id=? AND complete=0)""",
+                        (identifier,identifier)).fetchone()[0]
+                    phase = 'reading' if pending else 'idle'
+                    if phase != op['phase']:
+                        c.execute('UPDATE context_operations SET phase=? WHERE id=?',(phase,identifier))
                 c.commit();return
             if required:
                 c.execute("UPDATE context_operations SET phase='budget_stop' WHERE id=? AND phase NOT IN ('ready','checkpointed')",(identifier,))
@@ -754,7 +769,7 @@ def _handle(core,name,p):
         try:
             if name=='prepare_context':
                 identifier=p.get('operation_id')
-                result=envelope(core,c,_operation(core,c,identifier)) if identifier else create(core,c,scope=p.get('scope') or {'kind':'general'},goal=p.get('goal','读取当前业务'),sources=p.get('source_ids') or [])
+                result=envelope(core,c,_operation(core,c,identifier)) if identifier else create(core,c,scope=p.get('scope') or {'kind':'general'},goal=p.get('goal','读取当前业务'),sources=p.get('source_ids') or [],read_mode=p.get('read_mode','resumable'))
             else:
                 op=_operation(core,c,p.get('operation_id'),writable=name in {'checkpoint_context','checkpoint_context_batch','refresh_context'})
                 if name=='query_context':

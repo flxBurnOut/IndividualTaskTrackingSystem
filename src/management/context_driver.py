@@ -157,16 +157,17 @@ def operation_handle(core,identifier,action,payload):
 
 
 def prune_caches(core):
+    from .history_archive import archive, archive_history
     with core.store.lock, core.store.connect() as c:
         c.execute('BEGIN IMMEDIATE')
+        archive(core, c, 25)
+        archive_history(c, 100)
         c.execute("""UPDATE context_queries SET last_page=NULL,last_cursor=NULL WHERE last_page IS NOT NULL
             AND operation_id IN (SELECT o.id FROM context_operations o LEFT JOIN jobs j ON j.id=o.job_id
-              WHERE j.status IN ('completed','applied','superseded','cancelled')
-                OR o.job_id IS NULL AND o.updated_at<datetime('now','-2 days'))""")
+              WHERE j.status IN ('completed','applied','superseded','cancelled'))""")
         c.execute("""DELETE FROM context_reads WHERE detail=0 AND operation_id IN
             (SELECT o.id FROM context_operations o LEFT JOIN jobs j ON j.id=o.job_id
-             WHERE j.status IN ('completed','applied','superseded','cancelled')
-                OR o.job_id IS NULL AND o.updated_at<datetime('now','-2 days'))
+             WHERE j.status IN ('completed','applied','superseded','cancelled'))
             AND NOT EXISTS(SELECT 1 FROM context_actions a WHERE a.operation_id=context_reads.operation_id AND instr(a.payload,context_reads.entity_id)>0)""")
         c.commit()
 

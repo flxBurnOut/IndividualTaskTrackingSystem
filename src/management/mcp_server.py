@@ -37,7 +37,7 @@ INSTRUCTIONS = (
 
 QueryName = Literal[PageQuery, "state", "settings", "capabilities"]
 CommandName = Literal[
-    "storage_file","clear_material_cache","clean_residual","rehearse_backup",
+    "archive_history","restore_context_read","abandon_export","storage_file","clear_material_cache","clean_residual","rehearse_backup",
     "resolve_original",
     "prune_backup",
     "register_original", "create_academic_term", "update_academic_term", "delete_academic_term",
@@ -245,7 +245,7 @@ def create_server(data_dir: str | Path, *, client: Any = None, client_profile: s
         if routing.is_managed():
             return routing.request('query', name='begin_context', params={'business_date': business_date})
         state=query('state')
-        envelope=query('prepare_context',goal='读取当前个人事务',scope={'kind':'general',**({'date':business_date} if business_date else {})})
+        envelope=query('prepare_context',read_mode='single',goal='读取当前个人事务',scope={'kind':'general',**({'date':business_date} if business_date else {})})
         return {**state,'context':envelope,'instructions':instructions,
                 'connection':{'client_profile':client_profile,'managed_discussions':client_profile=='codex'},
                 'continuity':'先按需读取本次记录和未完成操作；软件与全部对话共用同一业务服务。'}

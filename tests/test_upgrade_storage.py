@@ -205,6 +205,13 @@ def test_user_controls_v15_database_snapshot(tmp_path, monkeypatch, snapshot):
     assert status['status'] == 'completed' and bool(status.get('snapshot')) == snapshot
 
 
+def test_archive_migration_recommends_snapshot(tmp_path, monkeypatch):
+    seed(tmp_path,monkeypatch,'1.6.0')
+    monkeypatch.setattr(management,'__version__','1.7.0')
+    plan=upgrades.upgrade_plan(tmp_path)
+    assert plan['recommended'] and '历史归档' in plan['reason']
+
+
 def test_retention_reclaims_only_excess_completed_snapshots(tmp_path,monkeypatch):
     seed(tmp_path,monkeypatch,'1.4.2')
     for number in range(4):

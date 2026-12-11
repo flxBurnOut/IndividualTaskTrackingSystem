@@ -109,6 +109,9 @@ class Store:
             initialize_occurrences(c)
             from .context_schema import initialize as initialize_context
             initialize_context(c)
+            from . import history_archive
+            history_archive.register(c)
+            history_archive.setup(c)
             from .recurring import initialize as initialize_recurring
             initialize_recurring(c)
             from .academic_terms import initialize as initialize_academic_terms
@@ -124,6 +127,8 @@ class Store:
         require_channel_dir(self.root)
         c = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         c.row_factory = sqlite3.Row
+        from .history_archive import register
+        register(c)
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("PRAGMA busy_timeout=5000")
         c.execute("PRAGMA synchronous=FULL")

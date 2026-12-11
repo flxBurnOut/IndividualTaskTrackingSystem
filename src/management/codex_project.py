@@ -179,7 +179,7 @@ async def _probe_mcp_async(workspace, data_dir):
                         'begin_discussion', 'submit_candidate'}
             if not required.issubset({t.name for t in available.tools}):
                 raise _error('业务接口缺少必要的读写能力。')
-            reply = await session.call_tool('begin_context', {})
+            reply = await session.call_tool('query_business', {'name':'state'})
             if reply.is_error:
                 raise _error('业务接口读取当前上下文失败。')
             data = reply.structured_content

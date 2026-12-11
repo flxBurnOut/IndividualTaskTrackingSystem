@@ -45,7 +45,7 @@ def allow_local(core, c, command, payload, baseline, current):
     ids.update(references(payload.get('data')))
     # The history index stores committed record versions. It also covers older
     # clients which supplied only the snapshot revision for parent references.
-    changed = c.execute('SELECT entity_id,action,before_value,after_value FROM changes WHERE revision>? ORDER BY seq',
+    changed = c.execute('SELECT entity_id,action,before_value,after_value FROM all_changes WHERE revision>? ORDER BY seq',
                         (baseline,))
     for entity_id, action, before_json, after_json in changed:
         if action in ('install_module','disable_module','switch_academic_term','undo_academic_switch',

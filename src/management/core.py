@@ -25,7 +25,7 @@ COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
             "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "prune_backup", "restore_backup", "export_asset", "adopt_artifact"]
-COMMANDS += ['abandon_export', 'resolve_original','storage_file','clear_material_cache','clean_residual','rehearse_backup']
+COMMANDS += ['archive_history', 'restore_context_read', 'abandon_export', 'resolve_original','storage_file','clear_material_cache','clean_residual','rehearse_backup']
 
 
 def date_value(value, label="日期"):
@@ -132,6 +132,15 @@ class Core:
                 return backup_v3.prune(self.resources, p['target_dir'], p.get('snapshots', []))
             report = self.resources.verify_backup(p['path'], sample=p.get('sample'))
             return {k: v for k, v in report.items() if k != 'manifest'}
+        if name in {'candidate_actions','material_image'} and p.get('operation_id'):
+            from .history_archive import restore_if_archived
+            with self.store.lock, self.store.connect() as c:
+                c.execute('BEGIN IMMEDIATE')
+                restore_if_archived(self, c, p['operation_id'])
+                from .context_service import _operation
+                _operation(self,c,p['operation_id'])
+                c.execute('UPDATE context_operations SET updated_at=? WHERE id=?',(now(),p['operation_id']))
+                c.commit()
         if name=='candidate_actions':
             from .context_candidates import page
             return page(self,p)
@@ -205,9 +214,12 @@ class Core:
 
     @staticmethod
     def _last_change(c):
-        return c.execute("SELECT coalesce(max(seq), 0) FROM changes").fetchone()[0]
+        return c.execute("SELECT max(coalesce((SELECT max(seq) FROM changes),0),coalesce((SELECT max(seq) FROM archived_changes),0))").fetchone()[0]
 
     def _query(self, c, name, p):
+        if name == 'history_status':
+            from .history_archive import status
+            return status(self, c, p)
         if name == 'original_review':
             from .original_review import scan
             return scan(self,c,force=p.get('force') is True)
@@ -339,7 +351,7 @@ class Core:
                 from .task_views import state as task_state
                 entity['completion_state']=task_state(self,c,entity['id'])
             children = self._query(c, "list", {"parent_id": entity["id"], "limit": 100})
-            history = [dict(r) for r in c.execute("SELECT seq,revision,action,request_id,created_at FROM changes WHERE entity_id=? ORDER BY seq DESC LIMIT 30", (p["id"],))]
+            history = [dict(r) for r in c.execute("SELECT seq,revision,action,request_id,created_at FROM all_changes WHERE entity_id=? ORDER BY seq DESC LIMIT 30", (p["id"],))]
             links = self._links(c,{'id':entity['id'],'limit':p.get('links_limit',500),'offset':p.get('links_offset',0),
                                   'links_revision':p.get('links_revision',self.store.meta(c,'revision'))})
             return {'entity':entity,'children':children['items'],'children_total':children['total'],'history':history,
@@ -349,7 +361,7 @@ class Core:
                 return {"items": [], "cursor": self._last_change(c), "reset_required": True}
             after = max(0, int(p.get("after", 0)))
             limit = max(1, min(500, int(p.get("limit", 100))))
-            items = [dict(r) for r in c.execute("SELECT seq,revision,entity_id,action,created_at FROM changes WHERE seq>? ORDER BY seq LIMIT ?", (after, limit))]
+            items = [dict(r) for r in c.execute("SELECT seq,revision,entity_id,action,created_at FROM all_changes WHERE seq>? ORDER BY seq LIMIT ?", (after, limit))]
             return {"items": items, "cursor": items[-1]["seq"] if items else after, "reset_required": False}
         if name == 'operation':
             row = c.execute('SELECT * FROM io_operations WHERE request_id=?', (p['request_id'],)).fetchone()
@@ -360,7 +372,7 @@ class Core:
                 operation[key] = json.loads(operation[key]) if operation[key] else None
             return {'found': True, 'operation': operation}
         if name == "receipt":
-            r = c.execute("SELECT * FROM receipts WHERE request_id=?", (p["request_id"],)).fetchone()
+            r = c.execute("SELECT * FROM all_receipts WHERE request_id=?", (p["request_id"],)).fetchone()
             if not r:
                 return {"found": False}
             return {"found": True, "receipt": {"request_id": r["request_id"], "result": json.loads(r["result"]), "revision": r["revision"], "epoch": r["epoch"]}}
@@ -436,7 +448,7 @@ class Core:
         if name in {'refile_source', 'backup', 'export_asset', 'resolve_original','storage_file'}:
             from .original_storage import command_access
             with self.store.connect() as c:
-                replay = c.execute('SELECT 1 FROM receipts WHERE request_id=?',(request_id,)).fetchone()
+                replay = c.execute('SELECT 1 FROM all_receipts WHERE request_id=?',(request_id,)).fetchone()
             if replay:
                 with self.library_lock:
                     return self._command(name,payload,request_id=request_id,epoch=epoch,expected_revision=expected_revision)
@@ -488,7 +500,7 @@ class Core:
             state = self.store.state(c)
             if epoch != state["epoch"]:
                 raise BusinessError("epoch_conflict", "数据空间已经恢复或切换，请重新读取。", state)
-            old = c.execute("SELECT * FROM receipts WHERE request_id=?", (request_id,)).fetchone()
+            old = c.execute("SELECT * FROM all_receipts WHERE request_id=?", (request_id,)).fetchone()
             if old:
                 if old["fingerprint"] != fingerprint:
                     raise BusinessError("idempotency_conflict", "同一请求编号用于不同内容；未保存。")
@@ -542,8 +554,10 @@ class Core:
                     c.rollback()
                     return self._file_receipt(name, previous)
                 result = self._dispatch(c, name, payload, request_id, prepared)
-                revision = self.store.meta(c, "revision") + 1
-                self.store.set_meta(c, "revision", revision)
+                revision = self.store.meta(c, "revision")
+                if name not in {'archive_history','restore_context_read'}:
+                    revision += 1
+                    self.store.set_meta(c, "revision", revision)
                 c.execute("INSERT INTO receipts VALUES (?,?,?,?,?,?,?)", (request_id, fingerprint, epoch, name, encode(result), revision, now()))
                 if io_command:
                     c.execute("UPDATE io_operations SET status='committed',updated_at=? WHERE request_id=?", (now(), request_id))
@@ -709,6 +723,13 @@ class Core:
         return None
 
     def _dispatch(self, c, name, p, rid, prepared=None):
+        if name == 'archive_history':
+            from .history_archive import archive, archive_history
+            limit = p.get('limit', 100)
+            return {'reads': archive(self, c, limit), **archive_history(c, limit)}
+        if name == 'restore_context_read':
+            from .history_archive import restore
+            return restore(self, c, p['operation_id'])
         if name in {'storage_file','clear_material_cache'}:
             from . import storage_cleanup as sc
             return sc.apply_file(self,c,p,rid,prepared) if name=='storage_file' else sc.reset_cache(self,c,rid,prepared)
@@ -1582,7 +1603,7 @@ class Core:
         return dict(row)
 
     def undo(self, c, p, rid):
-        changes = list(c.execute('SELECT * FROM changes WHERE request_id=? ORDER BY seq DESC', (p['request_id'],)))
+        changes = list(c.execute('SELECT * FROM all_changes WHERE request_id=? ORDER BY seq DESC', (p['request_id'],)))
         if not changes or any(r['action'] not in {'create', 'update', 'move', 'archive', 'promote', 'adopt_artifact'} for r in changes):
             raise BusinessError('undo_scope', '此操作不能整体撤销；请通过对应业务流程更正。')
         result = []

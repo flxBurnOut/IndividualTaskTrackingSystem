@@ -110,9 +110,11 @@ def upgrade_plan(root):
     if previous and _version(previous) > _version(__version__):
         raise BusinessError('upgrade_downgrade', '该数据空间已由更高版本使用。')
     migration = previous is None or _version(previous) < OPTIONAL_SINCE
+    archives = previous is not None and _version(previous) < (1,7,0) <= _version(__version__)
+    reason = '此更新包含资料存储迁移。' if migration else (
+        '此更新增加可恢复的历史归档。' if archives else '此更新仅修订程序。')
     return {'from_version': previous, 'to_version': __version__, 'bytes': path.stat().st_size,
-            'recommended': migration, 'keep': retain_count(root),
-            'reason': '此更新包含资料存储迁移。' if migration else '此更新仅修订程序。'}
+            'recommended': migration or archives, 'keep': retain_count(root), 'reason': reason}
 
 
 def choice_for(root, previous, current):

@@ -18,13 +18,13 @@ def rows_sql(where, as_of=None):
         (SELECT f.id FROM entities f WHERE f.type='feedback' AND f.archived=0
          AND json_extract(f.data,'$.target_id')=+e.id AND json_type(f.data,'$.dimensions.completion') IS NOT NULL"""+dated+"""
          ORDER BY json_extract(f.data,'$.business_date') DESC,f.created_at DESC,f.rowid DESC LIMIT 1) AS feedback_id,
-        coalesce((SELECT ch.seq FROM changes ch WHERE ch.entity_id=e.id
+        coalesce((SELECT ch.seq FROM all_changes ch WHERE ch.entity_id=e.id
           AND json_type(ch.after_value,'$.status') IS NOT NULL
           AND (ch.before_value IS NULL OR json_extract(ch.before_value,'$.status')!=json_extract(ch.after_value,'$.status'))
           ORDER BY ch.seq DESC LIMIT 1),0) AS status_seq
       FROM entities e WHERE e.type='task' AND e.archived=0 AND """+where+"""),
       task_states AS (SELECT raw.*,
-        CASE WHEN feedback_id IS NULL OR status_seq > coalesce((SELECT seq FROM changes WHERE entity_id=feedback_id AND action='create' ORDER BY seq LIMIT 1),status_seq)
+        CASE WHEN feedback_id IS NULL OR status_seq > coalesce((SELECT seq FROM all_changes WHERE entity_id=feedback_id AND action='create' ORDER BY seq LIMIT 1),status_seq)
           THEN CASE status WHEN 'done' THEN 'done' WHEN 'blocked' THEN 'blocked' ELSE NULL END
           ELSE (SELECT json_extract(data,'$.dimensions.completion') FROM entities WHERE id=feedback_id)
         END AS completion_state FROM raw)

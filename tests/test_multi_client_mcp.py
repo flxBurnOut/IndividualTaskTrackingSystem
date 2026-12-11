@@ -131,7 +131,8 @@ def test_real_mcp_cold_start_idempotency_conflicts_disconnect_and_backend_restar
     assert len({item['result']['entity']['id'] for item in creates.values()}) == 1
     assert sum(not item['replayed'] for item in creates.values()) == 1
     assert sum(not item.is_error for item in updates.values()) == 1
-    assert all('revision_conflict' in error_text(item) for item in updates.values() if item.is_error)
+    target = creates[0]['result']['entity']['id']
+    assert all('entity_conflict' in error_text(item) and target in error_text(item) for item in updates.values() if item.is_error)
     assert all(item['revision'] == 2 and item['epoch'] == initial[0]['epoch'] for item in final.values())
     client = Client(space, autostart=False)
     assert client.runtime['pid'] != pids[0]
