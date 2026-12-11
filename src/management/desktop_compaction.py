@@ -169,7 +169,8 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
                 try:
                     _interrupt(gateway, thread, observed['id'])
                 except Exception:
-                    pass
+                    from management.diagnostic_errors import log_failure
+                    log_failure(recovered=True)
             raise AIError('AI_CANCELLED', '本轮已取消，检查点仍保留。')
         if clock() >= deadline:
             raise AIError('AI_COMPACTION_PENDING', '请在 Codex 原对话运行 /compact 后继续，检查点已保留。'
@@ -314,7 +315,8 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
                     try:
                         reader.close()
                     except Exception:
-                        pass
+                        from management.diagnostic_errors import log_failure
+                        log_failure(recovered=True)
                     reader = None
             wait(min(.25, max(0, deadline - clock())))
     finally:
@@ -322,4 +324,5 @@ def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
             try:
                 reader.close()
             except Exception:
-                pass
+                from management.diagnostic_errors import log_failure
+                log_failure(recovered=True)

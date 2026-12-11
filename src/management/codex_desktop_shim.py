@@ -528,7 +528,8 @@ class _Relay:
             try:
                 self.engine.close()
             except Exception:
-                pass
+                from management.diagnostic_errors import log_failure
+                log_failure(recovered=True)
 
     def add_actor(self, name, send, close):
         actor = {'name': name, 'queue': queue.Queue(maxsize=128), 'send': send, 'close': close, 'active': True,
@@ -568,11 +569,13 @@ class _Relay:
                     self.send_engine({'id': ident, 'error': {'code': -32000,
                                       'message': 'Management connection closed before responding'}})
                 except Exception:
-                    pass
+                    from management.diagnostic_errors import log_failure
+                    log_failure(recovered=True)
         try:
             actor['close']()
         except Exception:
-            pass
+            from management.diagnostic_errors import log_failure
+            log_failure(recovered=True)
         while True:
             try:
                 _, size = actor['queue'].get_nowait()
@@ -843,7 +846,8 @@ class _Relay:
                     break
                 self.accept(actor, self.decode(frame))
         except Exception:
-            pass
+            from management.diagnostic_errors import log_failure
+            log_failure(recovered=True)
         finally:
             self.drop_actor(actor)
 
@@ -941,7 +945,8 @@ def run_bridge(executable, directory, arguments, stdin=None, stdout=None):
             try:
                 connection.close()
             except Exception:
-                pass
+                from management.diagnostic_errors import log_failure
+                log_failure(recovered=True)
         if job is not None:
             job.close()
         if process is not None:

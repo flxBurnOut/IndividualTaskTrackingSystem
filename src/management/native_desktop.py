@@ -439,7 +439,8 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                 if not queue:
                     state = gateway.snapshot(thread, timeout=1)
             except Exception:
-                pass
+                from management.diagnostic_errors import log_failure
+                log_failure(recovered=True)
             if not turn_id:
                 match = None
                 if queue and clock() - last_lookup >= 1:
@@ -478,6 +479,8 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                             reader.__enter__()
                         stored = _stored_turn(reader, thread, turn_id)
                     except Exception:
+                        from management.diagnostic_errors import log_failure
+                        log_failure(recovered=True)
                         stored = None
                         if reader is not None:
                             reader.close()

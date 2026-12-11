@@ -64,7 +64,8 @@ class _Worker(QObject):
                             self.completed.emit(serial, recovered["receipt"], None)
                             return
                     except Exception:
-                        pass
+                        from management.diagnostic_errors import log_failure
+                        log_failure(recovered=True)
             self.completed.emit(serial, None, {
                 "code": getattr(exc, "code", "connection_error"),
                 "message": getattr(exc, "message", str(exc)),

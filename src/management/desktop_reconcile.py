@@ -44,6 +44,8 @@ def _snapshot(gateway, thread, timeout=1):
     try:
         value = gateway.snapshot(thread, timeout=timeout)
     except Exception:
+        from management.diagnostic_errors import log_failure
+        log_failure(recovered=True)
         return None
     if isinstance(value, dict) and value.get('id', thread) != thread:
         raise _unknown()
@@ -197,5 +199,6 @@ def reconcile_pending(core, job, thread, gateway, workspace, reader_factory, *, 
             try:
                 reader.close()
             except Exception:
-                pass
+                from management.diagnostic_errors import log_failure
+                log_failure(recovered=True)
     return None

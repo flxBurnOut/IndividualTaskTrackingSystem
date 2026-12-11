@@ -158,11 +158,13 @@ def check_native_turns(core, jobs):
                     try:
                         reader.close()
                     except Exception:
-                        pass
+                        from management.diagnostic_errors import log_failure
+                        log_failure(recovered=True)
                     reader = None
     finally:
         if reader is not None:
             try:
                 reader.close()
             except Exception:
-                pass
+                from management.diagnostic_errors import log_failure
+                log_failure(recovered=True)

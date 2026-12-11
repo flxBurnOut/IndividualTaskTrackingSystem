@@ -298,4 +298,5 @@ class SharedAppServer(_AppServer):
         try:
             self.socket.close()
         except Exception:
-            pass
+            from management.diagnostic_errors import log_failure
+            log_failure(recovered=True)

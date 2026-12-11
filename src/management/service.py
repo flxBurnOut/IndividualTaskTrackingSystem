@@ -275,10 +275,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise BusinessError('unauthorized', '客户端凭据已过期，请重新连接。')
             if self.headers.get('Transfer-Encoding') or self.headers.get_content_type() != 'application/json':
                 raise BusinessError('protocol', '仅接受有长度的 JSON 请求。')
-            length = int(self.headers.get('Content-Length', '0'))
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                raise BusinessError('validation', '请求长度需要整数。') from None
             if not 0 < length <= (1024 * 1024 if self.path in {'/v1/commands/send_message','/v1/commands/add_source','/v1/discussion/begin','/v1/native-discussion/begin'} else 256 * 1024):
                 raise BusinessError('request_limit', '请求过大，请将大内容存为附件。')
-            data = json.loads(self.rfile.read(length))
+            try:
+                data = json.loads(self.rfile.read(length), parse_constant=self.invalid_constant)
+            except (ValueError, UnicodeError, RecursionError):
+                raise BusinessError('validation', '请求需要有效的 JSON。') from None
             if not isinstance(data, dict):
                 raise BusinessError('validation', '请求需要结构化参数。')
             parts = self.path.split('/')
@@ -328,15 +334,18 @@ class Handler(BaseHTTPRequestHandler):
                     value['background'] = background.health()
             self.send_json(value)
         except Exception as error:
-            if isinstance(error, (KeyError, ValueError, TypeError)):
-                error = BusinessError('validation', '请求格式或字段不正确。')
             if hasattr(error, 'code') and hasattr(error, 'message'):
                 code = error.code
                 status = 409 if 'conflict' in code or code == 'stale_proposal' else 401 if code == 'unauthorized' else 403 if code == 'forbidden' else 400
                 self.send_json({'error': {'code': code, 'message': error.message, 'details': getattr(error, 'details', {})}}, status)
             else:
-                logging.getLogger('management').exception('Unhandled service error')
+                from .diagnostic_errors import log_failure
+                log_failure()
                 self.send_json({'error': {'code': 'internal_error', 'message': '操作未确认成功，请查询回执或查看诊断。', 'details': {}}}, 500)
+
+    @staticmethod
+    def invalid_constant(_):
+        raise ValueError('Non-finite JSON number')
 
     def dispatch(self, category, name, data):
         if category == 'query':
@@ -348,6 +357,8 @@ class Handler(BaseHTTPRequestHandler):
             from .session_coordinator import handle_native
             return handle_native(self.server.core, name, data)
         if category == 'commands':
+            if not {'payload', 'request_id', 'epoch', 'expected_revision'} <= data.keys() or not isinstance(data['payload'], dict):
+                raise BusinessError('validation', '业务操作需要参数对象、请求编号、数据空间和修订号。')
             return self.server.core.command(name, data['payload'], request_id=data['request_id'], epoch=data['epoch'], expected_revision=data['expected_revision'])
         raise BusinessError('not_found', '接口不存在。')
 

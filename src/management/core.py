@@ -45,6 +45,12 @@ def time_value(value):
         raise BusinessError("validation", "时间格式应为小时:分钟，如 09:30。")
 
 
+class RequestFields(dict):
+    """A missing field on the caller's payload is a validation error."""
+    def __missing__(self, key):
+        raise BusinessError('validation', f'缺少请求字段 {key}。')
+
+
 class Core:
     def __init__(self, data_dir):
         self.store = Store(data_dir)
@@ -101,6 +107,13 @@ class Core:
         return self._query_entry(name,p)
 
     def _query_entry(self,name,p):
+        p = RequestFields(p)
+        for key in ('limit', 'offset', 'after'):
+            if key in p and name in {'list', 'changes', 'jobs'}:
+                try:
+                    p[key] = int(p[key])
+                except (TypeError, ValueError, OverflowError):
+                    raise BusinessError('validation', f'{key} 需要整数。') from None
         if name=='upgrade_cleanup_preview':
             from .upgrade_storage import prune_snapshots,retain_count
             return prune_snapshots(self.root,retain_count(self.root))
@@ -447,6 +460,7 @@ class Core:
     def _command(self, name, payload, *, request_id, epoch, expected_revision):
         if name not in COMMANDS and name not in self.extensions.commands or not isinstance(payload, dict):
             raise BusinessError("unknown_command", "未注册的业务操作。")
+        payload = RequestFields(payload)
         if not isinstance(request_id, str) or not 8 <= len(request_id) <= 128:
             raise BusinessError("request_id", "操作需要稳定的请求编号，以避免重复保存。")
         try:
@@ -497,7 +511,7 @@ class Core:
         # Long I/O retains a durable intent, without blocking ordinary writes.
         if prepared is None:
             try:
-                prepared = self._prepare(name, {**payload, '_operation_id': request_id})
+                prepared = self._prepare(name, RequestFields(payload, _operation_id=request_id))
                 if io_command:
                     with self.store.connect() as c:
                         c.execute("UPDATE io_operations SET status='ready',result=?,updated_at=? WHERE request_id=?", (encode(prepared), now(), request_id))
@@ -532,9 +546,6 @@ class Core:
             except BusinessError:
                 c.rollback()
                 raise
-            except (KeyError, ValueError, TypeError) as error:
-                c.rollback()
-                raise BusinessError("validation", "输入字段不完整或格式不正确。", {"field": str(error)[:150]}) from error
             except sqlite3.Error as error:
                 c.rollback()
                 raise BusinessError("storage_error", "本次未确认保存成功。请检查磁盘或稍后按原请求编号查询回执。", {"reason": str(error)[:200]}) from error

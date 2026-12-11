@@ -192,6 +192,8 @@ class DesktopGateway:
             enabled = self._settings_enabled()
             project_ready, configured = self._project_status()
         except Exception as exc:
+            from management.diagnostic_errors import log_failure
+            log_failure(recovered=True)
             return {'state': 'error', 'ready': False, 'message': '暂时无法读取 Codex 连接设置。',
                     'code': getattr(exc, 'code', 'desktop_settings_unavailable'), 'checked_at': checked,
                     'project_ready': False, 'mcp_ready': None, 'mcp_config_ready': False}

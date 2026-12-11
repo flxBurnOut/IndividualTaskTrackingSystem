@@ -564,6 +564,8 @@ def check_native_turns(core, rpc_factory=None):
                         settle(c,job['id'],'reconciled',error)
                 c.commit()
     except Exception:
+        from management.diagnostic_errors import log_failure
+        log_failure(recovered=True)
         return  # Unavailable provider cannot prove either success or failure.
     finally:
         if rpc:rpc.close()

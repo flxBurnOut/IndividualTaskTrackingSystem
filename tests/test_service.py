@@ -466,6 +466,24 @@ def bounded_service(tmp_path, monkeypatch):
         thread.join(3)
 
 
+@pytest.mark.parametrize('fault', [KeyError, TypeError, ValueError])
+def test_internal_fault_records_location_and_excludes_private_arguments(bounded_service, caplog, monkeypatch, fault):
+    live = bounded_service
+    def unexpected(*args, **kwargs):
+        raise fault('private-fixture-secret')
+    monkeypatch.setattr(live.core, '_dispatch', unexpected)
+    state = live.client.state()
+    envelope = {'request_id': 'synthetic-internal-error', 'expected_revision': state['revision'],
+                'epoch': state['epoch'], 'payload': {'type': 'task', 'title': 'Synthetic'}}
+    status, value, _ = raw_post(live.client, json.dumps(envelope).encode(), path='/v1/commands/create')
+    assert status == 500 and value['error']['code'] == 'internal_error'
+    assert 'in unexpected' in caplog.text and 'core.py:' in caplog.text
+    assert 'private-fixture-secret' not in caplog.text + str(value)
+    assert live.client.state()['revision'] == state['revision']
+    status, value, _ = raw_post(live.client, b'{}', path='/v1/commands/create')
+    assert status == 400 and value['error']['code'] == 'validation'
+
+
 def test_saturated_service_returns_busy_before_accepting_write_and_recovers(bounded_service):
     live = bounded_service
     client = live.client
