@@ -45,6 +45,7 @@
 !/docs/发布说明_1.5.1.md
 !/docs/发布说明_1.5.2.md
 !/docs/发布说明_1.6.0.md
+!/docs/发布说明_1.7.0.md
 
 # Required build inputs and reusable package verification.
 /packaging/*
@@ -63,6 +64,7 @@
 !/packaging/tray_smoke.py
 !/packaging/workflow.py
 !/packaging/check.py
+!/packaging/parallel_checks.py
 !/packaging/maintenance.py
 !/packaging/publish.py
 !/packaging/codex_entry.py

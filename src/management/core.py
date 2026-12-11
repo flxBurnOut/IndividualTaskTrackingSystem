@@ -957,6 +957,8 @@ class Core:
             from .timetable import normalize_timetable_defaults
             value.setdefault("timetable_defaults", normalize_timetable_defaults({}))
             updates = p["settings"]
+            if not isinstance(updates,dict):
+                raise BusinessError("validation","系统设置需要键值对象。")
             if "codex_project" in updates:
                 raise BusinessError("validation", "对话项目连接信息由配置流程维护，请重新保存 Codex 协助设置。")
             if set(updates) - set(value):
@@ -980,15 +982,22 @@ class Core:
                     value[k] = v
             try:
                 ZoneInfo(value["timezone"])
-            except (ZoneInfoNotFoundError, TypeError):
+            except (ZoneInfoNotFoundError, TypeError, ValueError):
                 raise BusinessError("validation", "未知时区。")
-            if not 10 <= int(value["ai"]["timeout_seconds"]) <= 900:
+            try:
+                timeout = int(value["ai"]["timeout_seconds"])
+                page_size = int(value['page_size'])
+                context_chars = int(value['context_characters'])
+                reserve_bytes = int(value['reserve_bytes'])
+            except (ValueError, TypeError, OverflowError) as error:
+                raise BusinessError("validation","超时、分页、上下文预算和磁盘保留空间需要整数。") from error
+            if not 10 <= timeout <= 900:
                 raise BusinessError("validation", "AI 超时范围为 10 到 900 秒。")
             if not isinstance(value['favorites'], list) or len(value['favorites']) > 1000 or any(not isinstance(x, str) or len(x) > 128 for x in value['favorites']):
                 raise BusinessError('validation', '收藏应为有限的记录编号列表。')
-            if not 1 <= int(value['page_size']) <= 500 or not 4096 <= int(value['context_characters']) <= 48000:
+            if not 1 <= page_size <= 500 or not 4096 <= context_chars <= 48000:
                 raise BusinessError('validation', '分页或上下文预算超出支持范围。')
-            if int(value["reserve_bytes"]) < 1024 ** 3:
+            if reserve_bytes < 1024 ** 3:
                 raise BusinessError("validation", "磁盘保留空间不得低于 1 GiB。")
             self.store.set_meta(c, "settings", value)
             self.store.change(c, rid, "settings")
@@ -1266,7 +1275,7 @@ class Core:
         if e['type'] in {'event', 'schedule'} and data.get('timezone'):
             try:
                 ZoneInfo(data['timezone'])
-            except ZoneInfoNotFoundError:
+            except (ZoneInfoNotFoundError,TypeError,ValueError):
                 raise BusinessError('validation', '时区无效。')
         if e['type'] == 'event':
             if data.get('timetable_id') and data.get('start') and data.get('end') and data['start'] == data['end']:

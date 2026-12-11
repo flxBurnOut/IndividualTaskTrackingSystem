@@ -69,7 +69,7 @@ def test_completion_checks_target_version_global_revision_and_deleted_target(tmp
     with pytest.raises(BusinessError) as e:complete(core,task)
     assert e.value.code=='entity_conflict'
     with pytest.raises(BusinessError) as e:cmd(core,'set_task_completion',{'target_id':changed['id'],'target_version':changed['version'],'business_date':DAY,'result':'done'},state=old)
-    assert e.value.code=='revision_conflict'
+    assert e.value.code=='entity_conflict' and e.value.details['id']==changed['id']
     cmd(core,'delete_task',{'id':changed['id'],'version':changed['version']})
     current=core.query('get',id=changed['id'])['entity']
     with pytest.raises(BusinessError):complete(core,current)

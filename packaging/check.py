@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from workflow import ROOT, SuiteBusy, TestRun, digest, runtime_directory, write_json
 from management import __version__
 from build_provenance import current_inputs, archive_checks
+from parallel_checks import evidence, execute as parallel_pytest
 
 PROFILES = ('focused', 'full', 'gui', 'package', 'upgrade', 'tray', 'installer')
 
@@ -79,10 +80,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', choices=PROFILES)
     parser.add_argument('paths', nargs='*', help='Focused pytest files or node IDs')
+    parser.add_argument('--workers', type=int, help='Concurrent pytest processes for full or focused (1 selects serial)')
     parser.add_argument('--force', action='store_true', help='Run again even when identical inputs passed before')
     parser.add_argument('--from-version', help='Upgrade profile only: existing numeric release baseline (default 1.0.2)')
     parser.add_argument('--keep-work', action='store_true', help='Keep one fixture workspace for explicit debugging')
     args = parser.parse_args(argv)
+    if args.workers is not None and (args.profile not in ('focused','full') or not 1 <= args.workers <= 8):
+        parser.error('--workers requires full or focused, from 1 to 8')
+    args.workers = args.workers or (min(4, os.cpu_count() or 1) if args.profile == 'full' else 1)
     if args.from_version is not None and (args.profile != 'upgrade' or not re.fullmatch(r'\d+\.\d+\.\d+', args.from_version)):
         parser.error('--from-version requires the upgrade profile and a numeric version')
     args.from_version = args.from_version or '1.0.2'
@@ -114,15 +119,21 @@ def run_checked(args, run):
     try:
         inputs = current_inputs(ROOT, __version__)
         signature = fingerprint(args.profile, args.paths, getattr(args, 'from_version', '1.0.2'))
+        workers = getattr(args,'workers',1)
         latest = run.folder / 'latest.json'
         if latest.is_file() and not args.force:
             old = json.loads(latest.read_text('utf-8'))
-            if old.get('passed') and old.get('fingerprint') == signature and old.get('inputs_sha256') == inputs:
+            if (old.get('passed') and old.get('fingerprint') == signature and old.get('inputs_sha256') == inputs
+                    and old.get('workers',1) == workers):
                 print(json.dumps({'status': 'reused', 'tested_at': old['tested_at'],
                       'profile': args.profile, 'counts': old.get('counts'), 'report': str(latest)}, ensure_ascii=False))
                 return 0
         run.prepare()
         log_created = True
+        try:
+            _, durations = evidence(run.folder) if workers > 1 else ({}, {})
+        except (OSError,ET.ParseError,ValueError):
+            durations = {}
         for path in [*run.folder.glob('*.xml'), run.folder / 'result.json']:
             path.unlink(missing_ok=True)
         environment = dict(os.environ, PERSONAL_MANAGEMENT_NO_TRAY='1', PERSONAL_MANAGEMENT_NO_ONBOARDING='1', PYTHONUTF8='1')
@@ -135,9 +146,14 @@ def run_checked(args, run):
         if args.profile == 'installer':
             environment['PERSONAL_MANAGEMENT_INSTALLER_TEST'] = '1'
         results = []
+        groups = []
         with (run.folder / 'latest.log').open('w', encoding='utf-8') as log:
-            selected_commands = (commands(args.profile, args.paths, run, args.from_version) if args.profile == 'upgrade'
-                                 else commands(args.profile, args.paths, run))
+            if workers > 1:
+                results, groups = parallel_pytest(ROOT, run, args.paths, workers, environment, log, durations)
+                selected_commands = []
+            else:
+                selected_commands = (commands(args.profile, args.paths, run, args.from_version) if args.profile == 'upgrade'
+                                     else commands(args.profile, args.paths, run))
             for command in selected_commands:
                 log.write('CHECK ' + Path(command[3] if command[3] != '-m' else command[4]).name + '\n')
                 log.flush()
@@ -146,7 +162,8 @@ def run_checked(args, run):
                 results.append(result.returncode)
                 if result.returncode:
                     break
-        summary = {'profile': args.profile, 'version': __version__,
+        cases, _ = evidence(run.folder)
+        summary = {'profile': args.profile, 'version': __version__, 'workers':workers,'groups':groups,'case_evidence':cases,
                    'upgrade_from': args.from_version if args.profile == 'upgrade' else None, 'passed': all(code == 0 for code in results),
                    'inputs_sha256':inputs, 'fingerprint': signature, 'tested_at': dt.datetime.now(dt.timezone.utc).isoformat(),
                    'seconds': round(time.monotonic() - started, 2), 'counts': test_counts(run.folder),

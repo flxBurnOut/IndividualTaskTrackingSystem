@@ -89,6 +89,14 @@ def test_invalid_global_timezone_is_atomic_with_recess_change(core,timezone):
     assert core.query('settings')==before
 
 
+@pytest.mark.parametrize('settings',[None, {'page_size':{}}, {'ai':{'timeout_seconds':'unknown'}}])
+def test_invalid_settings_shape_returns_validation_without_writing(core,settings):
+    before=core.query('settings')
+    with pytest.raises(BusinessError) as error:
+        cmd(core,'settings',{'settings':settings})
+    assert error.value.code=='validation' and core.query('settings')==before
+
+
 @pytest.mark.parametrize('target',['table','event'])
 @pytest.mark.parametrize('change',[{'week_numbering':'teaching'},{'recess_weeks':['2030-01-21']}])
 def test_generic_updates_cannot_bypass_confirmed_table_rule_boundary(core,target,change):

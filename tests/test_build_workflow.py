@@ -89,6 +89,34 @@ def test_identical_pass_is_reused_but_changed_inputs_and_failures_rerun(tmp_path
     assert json.loads((folder / 'latest.json').read_text())['passed'] is True
 
 
+
+def test_parallel_pytest_isolates_each_group_and_reports_failure(tmp_path):
+    import io, os
+    from parallel_checks import allocate, evidence, execute
+    tests=tmp_path/'tests'
+    tests.mkdir()
+    selections=[]
+    for index in range(3):
+        path=tests/f'test_sample_{index}.py'
+        path.write_text("import os, tempfile\nfrom pathlib import Path\ndef test_space(tmp_path,request):\n"
+                        "    folder=Path(os.environ['PERSONAL_MANAGEMENT_CHECK_REPORT_DIR'])\n"
+                        "    (folder/'seen').write_text(str(tmp_path)+'\\n'+tempfile.gettempdir()+'\\n'+str(request.config.cache._cachedir))\n"
+                        f"    assert {index} != 2\n")
+        selections.append(path.relative_to(tmp_path).as_posix())
+    groups=allocate(selections,2,{})
+    assert sorted(sum(groups,[]))==selections
+    with workflow.TestRun('parallel',root=tmp_path) as run:
+        run.prepare()
+        codes, records=execute(tmp_path,run,[],2,dict(os.environ),io.StringIO(),{})
+        assert sorted(codes)==[0,0,1] and len(records)==3
+        outputs=[path.read_text().splitlines() for path in run.folder.glob('parallel-reports/worker-*/seen')]
+        for column in zip(*outputs,strict=True):
+            assert len(set(column))==3 and all(Path(item).is_relative_to(run.work) for item in column)
+        assert check.test_counts(run.folder)=={'tests':3,'failures':1,'errors':0,'skipped':0}
+        assert evidence(run.folder)[0]['cases']==3
+    assert not run.work.exists()
+
+
 def test_stdlib_and_child_tempfiles_are_owned_and_reclaimed(tmp_path, monkeypatch):
     (tmp_path / 'tests').mkdir()
     (tmp_path / 'tests/test_example.py').write_text('')

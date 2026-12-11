@@ -35,7 +35,7 @@ def set_review_preferences(core,c,p,rid):
     timezone=p.get('timezone') or core.store.meta(c,'settings')['timezone']
     try:
         ZoneInfo(timezone)
-    except (ZoneInfoNotFoundError,TypeError):
+    except (ZoneInfoNotFoundError,TypeError,ValueError):
         raise BusinessError('validation','请选择有效的时区。')
     for key in ('daily','weekly'):
         d=p.get(key)

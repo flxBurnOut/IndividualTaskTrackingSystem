@@ -60,7 +60,7 @@ class OwnedService:
         self.request_version = request_version
         self.arguments = [str(self.executable), '--service', '--data-dir', str(self.data)]
         if snapshot:
-            self.arguments += ['--upgrade-snapshot', 'create']
+            self.arguments += ['--upgrade-snapshot', 'create', '--keep-upgrade-snapshots','5']
         if resume_token is not None:
             self.arguments += ['--resume-update', resume_token]
         self.process = subprocess.Popen(self.arguments, stdin=subprocess.DEVNULL,
@@ -286,7 +286,8 @@ async def run(args):
         assert asset_files(data) == before_files, 'Original files changed during upgrade'
         receipt = json.loads((data / 'upgrade-state.json').read_text('utf-8'))
         assert receipt['status'] == 'completed' and receipt['backup_scope'] == 'database_only'
-        assert json.loads((data/'upgrade-retention.json').read_text('utf-8'))['keep']==3
+        assert json.loads((data/'upgrade-retention.json').read_text('utf-8'))['keep']==5
+        report['snapshot_retention']=5
         assert not (data/'upgrade-options.json').exists()
         assert receipt['to_version'] == __version__ and receipt['assets'] == 'retained_at_original_paths'
         snapshot = (data / receipt['snapshot']).resolve()
@@ -328,6 +329,12 @@ async def run(args):
         assert tables(data / 'database.sqlite3', layout)[1] == before
         assert asset_files(data) == before_files
         assert len(list((data / 'upgrade-backups').iterdir())) == 1, 'Ordinary restart created a second upgrade snapshot'
+        cold = resumed.request('query','history_status',current=True)
+        assert cold['eligible_reads']==0 and cold['archived_reads']==0
+        once = resumed.request('query','prepare_context',{'goal':'Synthetic one-shot read','read_mode':'single'},current=True)
+        assert once['phase']=='idle' and once['read_mode']=='single'
+        assert resumed.request('query','state',current=True)['revision']==identifiers['revision']
+        report['checks']['new_read_lifecycle_and_original_business_revision_verified']=True
         assert resumed.request('maintenance', 'shutdown-if-idle', current=True)['prepared']
         resumed.wait_closed()
         report['checks']['explicit_resume_token_cli_preserves_data_and_one_snapshot'] = True
