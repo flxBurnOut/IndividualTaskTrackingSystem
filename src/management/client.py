@@ -200,6 +200,8 @@ class Client:
         return self.query('state')
 
     def command(self, name, payload, *, request_id=None, expected_revision=None, epoch=None):
+        # Keep the revision observed by this editor. Core uses it to check the
+        # affected records, and retains a wider guard for multi-record actions.
         prior_epoch, prior_revision = self.epoch, self.revision
         current = self.ensure_connected()
         envelope = {'request_id': request_id or str(uuid.uuid4()),

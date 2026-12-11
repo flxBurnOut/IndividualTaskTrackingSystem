@@ -80,6 +80,7 @@ class Store:
                     entity_id TEXT,action TEXT NOT NULL,before_value TEXT,after_value TEXT,
                     request_id TEXT NOT NULL,created_at TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS changes_entity ON changes(entity_id,seq);
+                CREATE INDEX IF NOT EXISTS changes_revision ON changes(revision);
                 CREATE TABLE IF NOT EXISTS modules(id TEXT PRIMARY KEY,version INTEGER NOT NULL,
                     enabled INTEGER NOT NULL DEFAULT 1,manifest TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS jobs(

@@ -146,8 +146,8 @@ class CoreTests(unittest.TestCase):
         task = self.create()
         another = Core(self.root / "space")
         self.assertEqual(another.query("get", id=task["id"])["entity"]["title"], task["title"])
-        self.assert_command_error("revision_conflict", "create", {"type": "task", "title": "Stale"}, core=another, state=stale)
-        self.assertEqual(self.core.query("list")["total"], 1)
+        self.cmd("create", {"type": "task", "title": "Independent"}, core=another, state=stale)
+        self.assertEqual(self.core.query("list")["total"], 2)
 
     def test_idempotency_retry_survives_later_commits_but_payload_change_rejected(self):
         state, rid = self.core.query("state"), str(uuid.uuid4())
@@ -160,7 +160,7 @@ class CoreTests(unittest.TestCase):
         self.assert_command_error("idempotency_conflict", "create", {**payload, "title": "Different"}, request_id=rid)
         self.assertEqual(self.core.query("list")["total"], 2)
 
-    def test_same_core_concurrent_requests_have_one_revision_winner(self):
+    def test_distinct_creations_from_same_snapshot_can_both_commit(self):
         state = self.core.query("state")
         def call(i):
             try:
@@ -169,13 +169,32 @@ class CoreTests(unittest.TestCase):
                 return e.code
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(call, [1, 2]))
-        self.assertEqual(sum(isinstance(r, dict) for r in results), 1)
-        self.assertIn("revision_conflict", results)
+        self.assertEqual(sum(isinstance(r, dict) for r in results), 2)
 
     def test_entity_version_rejects_old_editor_even_with_fresh_global_state(self):
         task = self.create()
         self.cmd("update", {"id": task["id"], "version": 1, "patch": {"title": "New"}})
         self.assert_command_error("entity_conflict", "update", {"id": task["id"], "version": 1, "patch": {"title": "Old editor"}})
+
+    def test_concurrent_tasks_and_related_parent_respect_editor_snapshot(self):
+        parent = self.create('project', 'Shared project')
+        a, b = [self.create(title=title, parent_id=parent['id']) for title in ('A','B')]
+        state = self.core.query('state')
+        def edit(record, title, snapshot):
+            return self.cmd('update', {'id':record['id'],'version':record['version'],'patch':{'title':title}}, state=snapshot)
+        edit(a, 'first editor', state)
+        edit(b, 'second editor', state)
+        with self.assertRaises(BusinessError) as conflict:
+            edit(a, 'stale editor', state)
+        self.assertEqual(conflict.exception.details['id'], a['id'])
+        self.assertEqual(self.core.query('get', id=a['id'])['entity']['title'], 'first editor')
+        state = self.core.query('state')
+        edit(parent, 'changed project', state)
+        with self.assertRaises(BusinessError) as dependency:
+            self.cmd('create', {'type':'task','title':'Child','parent_id':parent['id']}, state=state)
+        self.assertEqual(dependency.exception.details['id'], parent['id'])
+        self.assert_command_error('revision_conflict','create_plan',
+                                  {'date':'2030-01-10','mode':'standard','blocks':[]}, state=state)
 
     def test_parent_cycle_wrong_parent_and_archive_children(self):
         a = self.create("domain", "A")

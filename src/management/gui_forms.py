@@ -124,7 +124,7 @@ class FormDialog(QDialog):
 
     def error(self, error):
         message = error.get("message", str(error)) if isinstance(error, dict) else str(error)
-        if isinstance(error, dict) and error.get("code") in ("conflict", "version_conflict", "entity_conflict", "stale_revision", "epoch_mismatch"):
+        if isinstance(error, dict) and error.get("code") in ("conflict", "version_conflict", "entity_conflict", "revision_conflict", "stale_revision", "epoch_mismatch"):
             message = "这项内容已在另一端更新。你的输入仍保留，请关闭后重新读取当前内容再保存。\n" + message
         uncertain = isinstance(error, dict) and error.get("code") == "connection_lost"
         if uncertain:
@@ -455,6 +455,7 @@ class EntityForm(FormDialog):
         super().__init__("编辑事项" if entity else "新建事项", parent)
         self.bridge = bridge
         self.epoch = bridge.epoch
+        self.edit_revision = getattr(bridge, 'revision', None)
         self.entity = entity
         self.saving = False
         self._submission = None
@@ -875,7 +876,7 @@ class EntityForm(FormDialog):
         self._desired_parent = self.parent_id
         self._move_pending = bool(self.entity and self.entity['type'] == 'task' and self.parent_id != self.entity.get('parent_id'))
         self._submission = (command, payload)
-        self._submission_options = {'request_id': str(uuid.uuid4()), 'epoch': self.epoch, 'expected_revision': self.bridge.revision}
+        self._submission_options = {'request_id': str(uuid.uuid4()), 'epoch': self.epoch, 'expected_revision': self.edit_revision}
         self._send_submission()
 
     def _send_submission(self):
@@ -995,6 +996,7 @@ class FeedbackDialog(FormDialog):
     def __init__(self, bridge, target, parent=None, on_saved=None, workflow=None):
         super().__init__("记录执行反馈", parent)
         self.bridge, self.target, self.on_saved = bridge, target, on_saved
+        self.edit_revision = getattr(bridge, 'revision', None)
         self.workflow = workflow
         self.epoch = bridge.epoch
         self.body_layout.addWidget(QLabel(target["title"]))
@@ -1050,4 +1052,4 @@ class FeedbackDialog(FormDialog):
         if self.workflow:
             command = "run_workflow"
             payload = {"module_id": self.workflow["module_id"], "workflow_id": self.workflow["id"], "input": payload}
-        self.bridge.command(command, payload, saved, self.error, epoch=self.epoch)
+        self.bridge.command(command, payload, saved, self.error, epoch=self.epoch, expected_revision=self.edit_revision)

@@ -488,6 +488,9 @@ class Core:
                 if name=='apply_proposal' and type(expected_revision) is int:
                     candidate=c.execute("SELECT input FROM jobs WHERE id=?",(payload.get('id'),)).fetchone()
                     scoped=bool(candidate and json.loads(candidate[0]).get('context_operation_id'))
+                if not scoped:
+                    from .record_concurrency import allow_local
+                    scoped = allow_local(self, c, name, payload, expected_revision, state["revision"])
                 if not scoped:raise BusinessError("revision_conflict", "其他入口已更新资料。请重新读取后保留你的编辑并核对，再保存。", state)
             return None
 
@@ -889,14 +892,14 @@ class Core:
                 c.execute("INSERT INTO links VALUES (?,?,?,?,?)", (id, a["id"], b["id"], kind, now()))
             except sqlite3.IntegrityError:
                 raise BusinessError("duplicate", "这项关联已经存在。")
-            self.store.change(c, rid, "link", after={"id": a["id"], "link_id": id})
+            self.store.change(c, rid, "link", after={"id": a["id"], "target_id": b["id"], "link_id": id})
             return {"id": id}
         if name == "unlink":
             row = c.execute("SELECT * FROM links WHERE id=?", (p["id"],)).fetchone()
             if not row:
                 raise BusinessError("not_found", "关联不存在。")
             c.execute("DELETE FROM links WHERE id=?", (p["id"],))
-            self.store.change(c, rid, "unlink", before={"id": row["source_id"], "link_id": p["id"]})
+            self.store.change(c, rid, "unlink", before={"id": row["source_id"], "target_id": row["target_id"], "link_id": p["id"]})
             return {"id": p["id"]}
         if name == "record_feedback":
             return {"entity": self.feedback(c, p, rid)}
@@ -1156,7 +1159,8 @@ class Core:
         old = self.store.get(c, p['id'])
         self._ensure_mutable(c, old)
         if p.get('version') != old['version']:
-            raise BusinessError('entity_conflict', '这条记录已被修改，请重新读取并核对你的编辑。', {'current_version': old['version']})
+            raise BusinessError('entity_conflict', f"「{old['title']}」已被修改，请重新读取并核对你的编辑。",
+                                {'id': old['id'], 'current_version': old['version']})
         return old
 
     def _create(self, c, p, rid):
