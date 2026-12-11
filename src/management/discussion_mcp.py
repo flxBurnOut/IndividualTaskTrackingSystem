@@ -90,27 +90,11 @@ def create_server(data_dir, conversation_id, epoch, *, client=None):
     return server
 
 
-def _legacy_instructions(base):
-    return base.replace('You have no tools.','Use only the personal_management_discussion MCP tools.').replace(
-        'Return exactly the supplied proposal schema. This is a proposal, never a receipt.',
-        'Submit the supplied proposal schema through submit_candidate, then answer in natural Chinese. A proposal is not a business receipt.'
-    )+"""
-
-Every user turn, including messages typed directly in Codex desktop, must begin
-with begin_discussion(text=<the exact current user message>,request_id=<unique per user turn; reuse on retry>). Its fresh context,
-allowed_commands and job handle override older discussion. query_business reads
-additional current evidence. Do not recursively send a message or start a model.
-Call submit_candidate(job_id,generation,proposal) exactly once, then give a concise
-natural Chinese answer. Never print raw JSON or machine identifiers to the user.
-Only these three MCP tools are allowed. Use tool_search to discover them when deferred. Do not use legacy dynamic candidate tools.
-A successful candidate acknowledgement means it is saved for review; only a
-business receipt after user confirmation means the actual changes were applied.
-"""
+from .assistant_guidance import managed_instructions as instructions
 
 
 def run(rpc,input,workspace,images,allowed,cancel,report,read_candidate):
     from .ai import AIError
-    from .ai_shared_turn import _normal_text
     from .ai_stream import matching_event
     rpc.allowed_mcp_server=SERVER_NAME
     report('sending')
@@ -156,6 +140,25 @@ def run(rpc,input,workspace,images,allowed,cancel,report,read_candidate):
             return candidate
 
 
-def instructions(base):
-    from .context_mcp import INSTRUCTIONS
-    return _legacy_instructions(base).replace('Only these three MCP tools are allowed.', 'Use only the controlled personal_management_discussion MCP tools, including the context/1 readers and checkpoints listed below.')+INSTRUCTIONS
+def _normal_text(text):
+    if not isinstance(text, str):
+        raise AIError('AI_PROTOCOL_ERROR', 'Codex 回复内容格式错误。')
+    stripped = text.lstrip()
+    # Hide JSON, while allowing readable course/status labels such as
+    # [SC3060] and [待确认]. A partial JSON prefix remains hidden until its next
+    # characters distinguish it from a normal human-readable label.
+    if stripped.lower().startswith('```json'):
+        return ''
+    if stripped.startswith('```') and stripped[3:].lstrip().startswith(('{', '[')):
+        return ''
+    try:
+        parsed = json.loads(stripped)
+    except (ValueError, RecursionError):
+        parsed = None
+    if isinstance(parsed, (dict, list)) or stripped.startswith('{'):
+        return ''
+    if stripped.startswith('['):
+        tail = stripped[1:].lstrip()
+        if not tail or tail[0] in '{["-0123456789]' or any(word.startswith(tail) or tail.startswith(word) for word in ('true', 'false', 'null')):
+            return ''
+    return text

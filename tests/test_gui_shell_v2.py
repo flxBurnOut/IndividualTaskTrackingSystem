@@ -668,7 +668,7 @@ def test_text_is_complete_across_main_pages_and_secondary_windows(app_v2, shell,
     from management.gui_workflows import PlanDialog, JobsDialog, ArtifactDialog
     from management.gui_review import ReviewNotesDialog, ActualFeedbackDialog, ActualFeedbackHistoryDialog
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import visual_style
+    from visual_style_fixture import visual_style
     old_style, old_appearance = visual_style(), current_appearance()
     polling = shell.poll.isActive()
     shell.poll.stop()
@@ -1279,7 +1279,7 @@ def test_real_navigation_renders_distinct_entrance_frames_after_layout_and_setti
     from PySide6.QtCore import QAbstractAnimation
     from management import gui_materials
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import visual_style
+    from visual_style_fixture import visual_style
 
     previous_style, previous_appearance = visual_style(), current_appearance()
     automatic = shell.onboarding.automatic
@@ -1384,7 +1384,7 @@ def test_real_tab_changes_render_entrance_frames_without_losing_unsaved_work(app
     from PySide6.QtCore import QAbstractAnimation
     from management import gui_materials
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import visual_style
+    from visual_style_fixture import visual_style
     from management.gui_workflows import SettingsDialog
 
     previous_style, previous_appearance = visual_style(), current_appearance()

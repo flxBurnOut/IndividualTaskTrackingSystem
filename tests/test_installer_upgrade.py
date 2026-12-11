@@ -58,7 +58,7 @@ class InstallerFixture:
             icons = package / "_internal/management/assets"
             icons.mkdir(parents=True)
             shutil.copyfile(ROOT / "src/management/assets/app-icon.ico", icons / "app-icon.ico")
-            for name in ("PersonalManagement.exe", "PersonalManagementService.exe", "PersonalManagementCodex.exe"):
+            for name in ("PersonalManagement.exe", "PersonalManagementService.exe"):
                 # Setup only copies these marker files; the test never launches them.
                 (package / name).write_text("synthetic program " + version, encoding="ascii")
             (package / "详细使用说明.md").write_text("synthetic documentation", encoding="ascii")

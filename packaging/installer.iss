@@ -61,6 +61,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked
 
+[InstallDelete]
+Type: files; Name: "{app}\PersonalManagementCodex.exe"; Check: OwnedOldDesktopAdapter
+
 [Files]
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -420,6 +423,18 @@ begin
        (CompareText(NormalDirectory(Directory), NormalDirectory(Previous)) <> 0) then
       Result := '所选目录已有其他文件，且不是此安装器登记的程序目录。请选择新的空目录；旧软件与数据不会被覆盖。';
   end;
+end;
+
+function OwnedOldDesktopAdapter: Boolean;
+var
+  Filename, AdapterVersion, InstalledVersion: String;
+begin
+  Filename := ExpandConstant('{app}\PersonalManagementCodex.exe');
+  Result := ExistingInstall and (CompareText(NormalDirectory(ExpandConstant('{app}')),
+    NormalDirectory(PreviousAppDirectory)) = 0) and not LinkedDirectory(Filename)
+    and RegQueryStringValue(HKCU, UninstallKey, 'DisplayVersion', InstalledVersion)
+    and GetVersionNumbersString(Filename, AdapterVersion)
+    and (AdapterVersion = InstalledVersion + '.0');
 end;
 
 function RunningApplicationError: String;

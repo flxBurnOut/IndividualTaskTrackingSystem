@@ -82,7 +82,7 @@ def load(page, bridge, data=None):
 def test_long_review_owner_details_and_attendance_choices_fit_after_delivery(app, font_size):
     from PySide6.QtWidgets import QLabel
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
     from test_ux_workflows_v2 import wait
     previous, profile = current_appearance(), visual_style()
     set_visual_style('glass'); apply_appearance(app, {**previous, 'font_size': font_size})
@@ -646,7 +646,7 @@ def _assert_review_sections(body):
 @pytest.mark.parametrize('width', [520, 1000])
 def test_glass_review_actions_fit_content_wrap_and_remain_reachable(app, tmp_path, theme, font_size, width):
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
     from test_ux_workflows_v2 import wait
     previous, previous_style = current_appearance(), visual_style()
     bridge, widget, measurements = ControlledBridge(), None, []
@@ -764,7 +764,7 @@ def test_glass_review_actions_fit_content_wrap_and_remain_reachable(app, tmp_pat
 
 def test_review_appearance_changes_and_legacy_requests_preserve_current_layout_and_drafts(app):
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
     previous, previous_style = current_appearance(), visual_style()
     widget, editor = None, None
     try:

@@ -572,7 +572,7 @@ def test_enabling_codex_explains_when_panel_entries_are_still_hidden(settings):
 
 def test_retired_visual_request_keeps_current_ui_drafts_and_native_window(app, tmp_path):
     from PySide6.QtCore import Qt
-    from management.gui_visual_profile import visual_style, set_visual_style
+    from visual_style_fixture import visual_style, set_visual_style
     previous = visual_style()
     core = Core(tmp_path / 'visual-profile-preservation')
     window = MainWindow(core.root, client_factory=lambda _: LocalClient(core))
@@ -619,7 +619,7 @@ def test_settings_all_sections_keep_text_height_at_actual_width(settings, app, t
     """A scroll bar is acceptable; squeezing wrapped text into a short row is not."""
     from PySide6.QtWidgets import QLabel, QPushButton, QScrollArea
     from management.gui_settings_controls import SelectableText
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
     dialog, bridge = settings
     previous = visual_style()
     failures = []

@@ -506,10 +506,12 @@ async def main(work_dir, report_path):
         report['sqlite_version'] = client.query('diagnostics')['sqlite_version']
         assert report['sqlite_version']
         shim = EXE.with_name('PersonalManagementCodex.exe')
-        assert shim.is_file(), 'Missing desktop connection adapter'
+        assert not shim.exists(), 'Retired desktop adapter in the current package'
         connection = client.query('codex_connection')
         assert connection['ready'] is False and 'token' not in connection
-        report['desktop_connection_adapter'] = {'legacy_adapter_packaged': True, 'disabled_until_enabled': True, 'no_secrets_in_status': True, 'default_transport': 'native_ipc_v1'}
+        assert connection.get('state')=='disabled'
+        report['desktop_connection_adapter'] = {'legacy_adapter_packaged':shim.exists(),
+            'disabled_until_enabled':connection['state']=='disabled','no_secrets_in_status':'token' not in connection}
         report['fresh_empty'] = client.state()['counts'] == {}
         report['diagnostic'] = json.loads(result.stdout)
         runtime = json.loads((data/'runtime.json').read_text('utf-8'))

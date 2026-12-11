@@ -29,7 +29,7 @@ COMPILER_URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_0/i
 COMPILER_SHA256 = "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"
 TOOLS = ROOT / ".build" / "tools" / "inno-setup-7.1.0"
 INSTALLER_APP_ID = "{EA7A3A48-A445-44C0-A56D-3F5275DD323E}"
-EXES = ("PersonalManagement.exe", "PersonalManagementService.exe", "PersonalManagementCodex.exe")
+EXES = ("PersonalManagement.exe", "PersonalManagementService.exe")
 
 
 def digest(path: Path) -> str:
@@ -83,6 +83,8 @@ def validate_package(package: Path, version: str) -> list[dict]:
     folder = version_directory(version, ROOT).resolve()
     if package not in {folder, folder / 'app'}:
         raise ValueError("Installer input must be the version's app directory or a legacy runtime")
+    if tuple(map(int,version.split('.'))) >= (1,8,0) and (package/'PersonalManagementCodex.exe').exists():
+        raise ValueError('Retired desktop adapter in release input')
     required = (*EXES, "_internal/management/assets/app-icon.ico", "使用说明.txt", "详细使用说明.md")
     policy = ssl_policy_file()
     if policy is not None:

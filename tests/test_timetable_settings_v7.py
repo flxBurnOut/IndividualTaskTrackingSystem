@@ -133,7 +133,7 @@ def test_settings_groups_keep_controls_compact_and_footer_visible_without_losing
     from pathlib import Path
     from PySide6.QtWidgets import QScrollArea
     from management.gui_theme import apply_appearance,current_appearance
-    from management.gui_visual_profile import visual_style,set_visual_style
+    from visual_style_fixture import visual_style,set_visual_style
     previous,previous_style=current_appearance(),visual_style()
     bridge=ControlledBridge();page=None
     try:

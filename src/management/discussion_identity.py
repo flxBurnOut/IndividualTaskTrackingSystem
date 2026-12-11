@@ -3,6 +3,7 @@
 The bound context is an internal call scope, never a model-supplied parameter.
 Every context transaction rechecks the captured job generation and actual turn.
 """
+from .desktop_jobs import is_managed
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ _BOUND = ContextVar('management_native_context_identity', default=None)
 def check_turn(core, c, job, payload, *, active=True, generation=None):
     """Require an exact durable native identity; explicit legacy stays legacy."""
     value = json.loads(job['input']) if isinstance(job['input'], str) else job['input']
-    if value.get('desktop_transport') != 'native_ipc_v1' and not payload.get('_native_provider_thread_id'):
+    if not is_managed(value) and not payload.get('_native_provider_thread_id'):
         return False
     from .session_coordinator import _check_native_caller, _require_native_turn
     _check_native_caller(core, c, payload)

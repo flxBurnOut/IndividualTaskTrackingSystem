@@ -25,8 +25,8 @@ def test_native_text_input_is_safe_for_desktop_message_projection(tmp_path, stag
     value = {'prompt': 'Original request', 'context_operation_id': 'original-context',
              'local_images': [str(image)]}
     job = {'epoch': 'fixture-epoch', 'id': 'fixture-job'}
-    payload = native._payload(THREAD, value, tmp_path, None, job, stage)
-    request = payload['turnStart']['request']
+    payload = native._payload(THREAD, value, job, stage)
+    request = payload
     text, attachment = request['input']
     assert text['type'] == 'text' and text['text_elements'] == []
     assert attachment == {'type': 'localImage', 'path': str(image)}
@@ -34,7 +34,7 @@ def test_native_text_input_is_safe_for_desktop_message_projection(tmp_path, stag
     if stage:
         assert value['context_operation_id'] in text['text']
     assert request['clientUserMessageId'] == native._payload(
-        THREAD, value, tmp_path, None, job, stage)['turnStart']['request']['clientUserMessageId']
+        THREAD, value, job, stage)['clientUserMessageId']
 
 
 class Reader:
@@ -48,21 +48,9 @@ class Reader:
 
 
 class Gateway:
-    def __init__(self):
-        self.calls = []
-        self.state = {'threadRuntimeStatus': {'type': 'idle'}}
-        self.effect = None
-    def status(self, **kwargs): return {'ready': True}
-    def connect(self): raise AssertionError('Already open; should not launch')
-    def owner(self, thread, **kwargs):
-        assert thread == THREAD
-        return 'owner'
-    def subscribe(self, thread): assert thread == THREAD
-    def snapshot(self, thread, timeout=1): return self.state
-    def request_owner(self, thread, method, params, **kwargs):
-        self.calls.append((method, params))
-        if self.effect: return self.effect(method, params)
-        return {'resultType': 'success', 'result': {'result': {'turn': {'id': TURN}}}}
+    def __init__(self): self.calls = []
+    def status(self, **kwargs): return {'ready':True,'transport':native.desktop_queue.TRANSPORT}
+    def connect(self): raise AssertionError('Already connected')
 
 
 class DesktopQueue(Reader):
@@ -95,8 +83,7 @@ def queue_connection(setup, monkeypatch, *, consent=True):
     monkeypatch.setattr(native.desktop_queue, 'QueueSession', lambda *args, **opts: queue)
     gateway.status = lambda **opts: {'ready': True, 'transport': native.desktop_queue.TRANSPORT}
     gateway.owner = lambda *a, **kw: pytest.fail('Queue must not claim ownership')
-    if consent:
-        value['use_codex_session_permissions'] = True
+    value['use_codex_session_permissions'] = consent
     return queue
 
 
@@ -283,7 +270,10 @@ def setup(tmp_path, monkeypatch):
     command(core, 'settings', {'settings': {'ai': {'enabled': True, 'execution_mode': 'desktop_shared'}}})
     job, progress = claimed(core)
     value = json.loads(job['input'])
+    value['use_codex_session_permissions'] = True
     gateway = core._desktop_gateway = Gateway()
+    gateway.queue = DesktopQueue()
+    monkeypatch.setattr(native.desktop_queue,'QueueSession',lambda *a,**k:gateway.queue)
     workspace = core.root / 'Codex事务助手'
     workspace.mkdir()
     monkeypatch.setattr('management.codex_project.project_binding', lambda path: {'project_id': 'project', 'instructions_verified': True})
@@ -313,70 +303,17 @@ def submit(core, job):
 
 def test_native_send_routes_candidate_to_same_business_job(setup):
     core, job, progress, gateway, seeds, run, value = setup
-    def effect(method, params):
-        submit(core, job)
-        return {'resultType': 'success', 'result': {'result': {'turn': {'id': TURN}}}}
-    gateway.effect = effect
-    result = run()
-    assert result['summary'] == '已返回同一事项'
-    assert result['provider']['thread_id'] == THREAD
-    assert result['_candidate_validated'] is True
-    assert len(seeds) == 1 and len(gateway.calls) == 1
-    request = gateway.calls[0][1]['turnStart']['request']
-    assert request['input'][0]['text'] == value['prompt']
-    assert request['approvalPolicy'] == 'never' and request['sandboxPolicy']['type'] == 'readOnly'
+    gateway.queue.match={'id':TURN}
+    gateway.queue.on_send=lambda:submit(core,job)
+    result=run()
+    assert result['provider']['thread_id']==THREAD and result['_candidate_validated']
+    assert len(seeds)==len(gateway.queue.sent)==1
+    assert gateway.queue.sent[0][1][0]['text']==value['prompt']
     with core.store.connect() as c:
         intents = c.execute('SELECT * FROM desktop_dispatches').fetchall()
         assert len(intents) == 2 and all(r['state'] == 'acknowledged' for r in intents)
         assert c.execute('SELECT count(*) FROM jobs').fetchone()[0] == 1
     assert session_coordinator.native_binding(core, THREAD)['conversation_id'] == value['conversation_id']
-
-
-def test_stop_after_dispatch_detaches_then_reconciles_without_resend(setup):
-    core, job, progress, gateway, seeds, run, value = setup
-    def lost(method, params):
-        gateway.state = {'turns': [{'turnId': TURN, 'status': 'inProgress',
-            'params': {'clientUserMessageId': params['turnStart']['request']['clientUserMessageId']}}]}
-        progress.stop.set()
-        raise ConnectionError('ack lost')
-    gateway.effect = lost
-    with pytest.raises(native.ServiceDetached): run()
-    assert len(gateway.calls) == 1
-    progress.stop.clear()
-    old_snapshot = gateway.snapshot
-    counter = [0]
-    def observed(*args, **kwargs):
-        counter[0] += 1
-        if counter[0] == 1: submit(core, job)
-        return old_snapshot(*args, **kwargs)
-    gateway.snapshot = observed
-    result = run()
-    assert result['provider']['turn_id'] == TURN
-    assert len(seeds) == 1 and len(gateway.calls) == 1
-    assert native._record(core, job, 'model-stage-0')['state'] == 'acknowledged'
-
-
-def test_timeout_unknown_is_never_permission_to_repeat(setup):
-    core, job, progress, gateway, seeds, run, value = setup
-    gateway.effect = lambda *args: {'resultType': 'error', 'error': 'timeout'}
-    with pytest.raises(AIError, match='未重复发送') as first: run()
-    assert first.value.code == 'AI_DELIVERY_UNKNOWN'
-    with pytest.raises(AIError): run()
-    assert len(gateway.calls) == 1 and len(seeds) == 1
-
-
-def test_cancel_interrupts_only_the_owned_exact_turn(setup):
-    core, job, progress, gateway, seeds, run, value = setup
-    def cancel_after_ack(method, params):
-        if method == native.START:
-            progress.cancel.set()
-            return {'resultType': 'success', 'result': {'result': {'turn': {'id': TURN}}}}
-        assert params['expectedTurnId'] == TURN and params['conversationId'] == THREAD
-        return {'resultType': 'success'}
-    gateway.effect = cancel_after_ack
-    with pytest.raises(AIError) as exc: run()
-    assert exc.value.code == 'AI_CANCELLED'
-    assert [call[0] for call in gateway.calls] == [native.START, 'thread-follower-interrupt-turn']
 
 
 def test_native_job_survives_service_restart_with_same_generation(setup):
@@ -407,40 +344,18 @@ def test_real_metadata_routing_does_not_accept_forged_business_scope(setup):
     assert capability['direct_business_writes'] is False
 
 
-def test_unrelated_turn_cannot_reconcile_unknown_dispatch():
-    state = {'turns': [{'turnId': TURN, 'params': {'clientUserMessageId': 'other'}}]}
-    assert native._correlated_turn(state, str(uuid.uuid4())) is None
-
-
-def test_idle_or_empty_desktop_state_never_proves_completion():
-    assert native.state_turns({'threadRuntimeStatus': {'type': 'idle'}}) == []
-    assert native._status(None) is None
-
-
 def test_partial_rollout_failed_without_completion_receipt_is_not_terminal():
     assert not native.terminal_receipt({'id': TURN, 'status': 'failed', 'completedAt': None})
     assert not native.terminal_receipt({'id': TURN, 'status': 'completed'})
     assert native.terminal_receipt({'id': TURN, 'status': 'completed', 'completedAt': 100})
 
 
-def test_existing_desktop_turn_blocks_a_second_dispatch(setup):
-    core, job, progress, gateway, seeds, run, value = setup
-    gateway.state = {'turns': [], 'threadRuntimeStatus': {'type': 'active'}}
-    with pytest.raises(AIError) as exc: run()
-    assert exc.value.code == 'AI_CONVERSATION_BUSY'
-    assert gateway.calls == []
-    assert native._record(core, job, 'model-stage-0')['state'] == 'prepared'
-
-
 def test_cancel_between_idle_check_and_send_is_proven_not_sent(setup):
     core, job, progress, gateway, seeds, run, value = setup
-    def snapshot(*args, **kwargs):
-        progress.cancel.set()
-        return {'threadRuntimeStatus': {'type': 'idle'}}
-    gateway.snapshot = snapshot
+    gateway.queue.open_thread = progress.cancel.set
     with pytest.raises(AIError): run()
-    assert gateway.calls == []
-    assert native._record(core, job, 'model-stage-0')['state'] == 'prepared'
+    assert not gateway.queue.sent
+    assert native._record(core, job, 'model-stage-0')['reason_code']=='transport_not_started'
 
 
 def test_partial_failed_history_waits_for_actual_mcp_and_terminal(setup, monkeypatch):
@@ -452,9 +367,10 @@ def test_partial_failed_history_waits_for_actual_mcp_and_terminal(setup, monkeyp
             return {'data': [{'id': TURN, 'status': 'failed', 'completedAt': None}]}
         submit(core, job)
         return {'data': [{'id': TURN, 'status': 'completed', 'completedAt': 100}]}
+    gateway.queue.match={'id':TURN}
     monkeypatch.setattr(Reader, 'request', read)
     result = run()
     assert result['summary'] == '已返回同一事项'
-    assert len(reads) == 2 and len(gateway.calls) == 1
+    assert len(reads) == 2 and len(gateway.queue.sent) == 1
     with core.store.connect() as c:
         assert c.execute('SELECT count(*) FROM jobs').fetchone()[0] == 1

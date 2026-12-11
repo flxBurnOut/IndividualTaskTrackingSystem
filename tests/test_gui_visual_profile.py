@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from management import __main__, gui_visual_profile as profile
+from management import __main__
+import visual_style_fixture as profile
 from management.data_space import BetaIsolationError, workspace_root
 
 

@@ -197,7 +197,8 @@ def test_manual_checkpoint_requeues_the_same_job_for_software_continuation(space
     assert final['job']['status'] == 'queued'
     value = json.loads(final['job']['input'])
     assert value['execution_owner'] == 'software' and value['context_continuation']
-    assert value['desktop_transport'] == 'native_ipc_v1'
+    from management.desktop_jobs import is_managed
+    assert is_managed(value)
     assert value['provider_thread_id'] == THREAD
     assert value['previous_operation']['provider_turn_id'] == TURN
     assert final['job']['id'] == before['job']['id']

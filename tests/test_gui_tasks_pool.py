@@ -33,7 +33,7 @@ def snapshot(core):
 def test_task_actions_wrap_and_long_completion_text_stays_visible(app, monkeypatch, font_size):
     from PySide6.QtWidgets import QPushButton, QStyle, QStyleOptionButton
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
     previous, profile = current_appearance(), visual_style()
     set_visual_style('glass'); apply_appearance(app, {**previous, 'font_size': font_size})
     bridge = ControlledBridge(); page = TasksPage(bridge)

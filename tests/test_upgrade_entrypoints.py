@@ -180,7 +180,7 @@ def test_version_dialog_wraps_long_paths_and_keeps_actions_reachable(tmp_path,th
     from PySide6.QtWidgets import QApplication,QWidget,QLabel
     from management.gui_update import UpdateDialog
     from management.gui_theme import apply_appearance,current_appearance
-    from management.gui_visual_profile import set_visual_style,visual_style
+    from visual_style_fixture import set_visual_style,visual_style
     app=QApplication.instance() or QApplication([]);previous=current_appearance();profile=visual_style()
     if app.platformName()=='offscreen' and os.name=='nt':
         for name in ('msyh.ttc','msyhbd.ttc'):

@@ -231,8 +231,11 @@ def binaries(package):
     spec = importlib.util.spec_from_file_location('upgrade_installer_metadata', ROOT / 'packaging/build_installer.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    names = list(module.EXES)
+    if (package/'PersonalManagementCodex.exe').is_file():
+        names.append('PersonalManagementCodex.exe')
     return {name: {'sha256': digest(package / name), 'pe_version': module.pe_version(package / name)}
-            for name in module.EXES}
+            for name in names}
 
 
 async def run(args):

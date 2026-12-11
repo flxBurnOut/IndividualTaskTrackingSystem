@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import threading
 import time
 import uuid
 
@@ -28,8 +27,8 @@ class ServiceDetached(RuntimeError):
 
 
 def instructions():
-    from .discussion_mcp import instructions as original
-    return original(INSTRUCTIONS).replace('personal_management_discussion', 'personal_management')
+    from .assistant_guidance import managed_instructions
+    return managed_instructions(INSTRUCTIONS, 'personal_management')
 
 
 def _uuid(value):
@@ -60,7 +59,7 @@ def _mark_native(core, job, delivery=None):
         if row['epoch'] != job['epoch'] or row['generation'] != job['generation'] or row['status'] != 'running':
             raise AIError('AI_CANCELLED', '这轮已经结束或被取消。')
         value = json.loads(row['input'])
-        value['desktop_transport'] = 'native_ipc_v1'
+        value['desktop_managed'] = True
         if delivery:
             value['desktop_delivery'] = delivery
         c.execute('UPDATE jobs SET input=? WHERE id=?', (encode(value), job['id']))
@@ -74,48 +73,14 @@ def _step(core, value):
     return (int(row['stage']), row['phase']) if row else (0, None)
 
 
-def _payload(thread, value, workspace, model, job, stage):
+def _payload(thread, value, job, stage):
     message = value['prompt'] if stage == 0 else (
         '[软件自动接续原请求，无新增用户授权] 原操作 ' + value['context_operation_id'] +
         '。请用 operation_status 从检查点继续，勿重新 begin_discussion。')
-    request = {'threadId': thread, 'clientUserMessageId': str(uuid.uuid5(uuid.NAMESPACE_URL,
-               'personal-management/' + job['epoch'] + '/' + job['id'] + '/stage/' + str(stage))),
-               # Desktop projection sees this before app-server defaults apply.
-               'input': [{'type': 'text', 'text': message, 'text_elements': []}, *_image_inputs(value)],
-               'approvalPolicy': 'never', 'sandboxPolicy': {'type': 'readOnly', 'networkAccess': False},
-               'cwd': str(workspace), 'summary': 'none'}
-    if model:
-        request['model'] = model
-    return {'conversationId': thread, 'turnStart': {'request': request,
-        'context': {'inheritThreadSettings': True, 'useAppServerPermissionDefault': False,
-                    'usePermissionSelection': False}}}
-
-
-def state_turns(state):
-    """Bounded extraction from the presentation stream; never treat idle as done."""
-    if not isinstance(state, dict):
-        return []
-    pending = [state.get(key) for key in ('turns', 'turnHistory', 'paginatedHistory')]
-    found, seen, count = [], set(), 0
-    while pending and count < 10000:
-        current = pending.pop()
-        count += 1
-        if isinstance(current, dict):
-            ident = current.get('turnId')
-            if isinstance(ident, str) and ident not in seen:
-                seen.add(ident)
-                found.append(current)
-            else:
-                pending.extend(current.values())
-        elif isinstance(current, list):
-            pending.extend(reversed(current))
-    return found
-
-
-def _correlated_turn(state, client_message_id):
-    matched = [t for t in state_turns(state)
-               if (t.get('params') or {}).get('clientUserMessageId') == client_message_id]
-    return matched[0] if len(matched) == 1 else None
+    return {'threadId':thread,
+            'clientUserMessageId':str(uuid.uuid5(uuid.NAMESPACE_URL,
+                'personal-management/' + job['epoch'] + '/' + job['id'] + '/stage/' + str(stage))),
+            'input':[{'type':'text','text':message,'text_elements':[]}, *_image_inputs(value)]}
 
 
 def _status(turn):
@@ -130,18 +95,7 @@ def terminal_receipt(turn):
     return _status(turn) in TERMINAL and type(stamp) in {int, float} and stamp > 0
 
 
-def _busy(state):
-    if not isinstance(state, dict):
-        return None
-    runtime = state.get('threadRuntimeStatus') or {}
-    if runtime.get('type') == 'active' or any(_status(t) == 'inProgress' for t in state_turns(state)):
-        return True
-    if runtime.get('type') == 'idle':
-        return False
-    return None
-
-
-def _provider(thread, workspace, turn=None, transport='native_ipc_v1'):
+def _provider(thread, workspace, turn=None, transport=desktop_queue.TRANSPORT):
     return {'kind': 'codex_app_server', 'thread_id': thread, 'turn_id': turn,
             'contract': CONTRACT, 'project_path': str(workspace), 'recovery': 'resumed',
             'transport': transport}
@@ -153,14 +107,14 @@ def recover(core, c):
     # A shutdown between a negative acknowledgement and the worker's failure
     # handler must not turn a withdrawn message back into a queued job.
     c.execute("""UPDATE jobs SET status='failed',error=?,updated_at=?
-        WHERE status='running' AND epoch=? AND json_extract(input,'$.desktop_transport')='native_ipc_v1'
+        WHERE status='running' AND epoch=? AND id IN (SELECT id FROM desktop_managed_jobs)
         AND EXISTS(SELECT 1 FROM conversation_operations o WHERE o.job_id=jobs.id
             AND o.epoch=jobs.epoch AND o.phase IN ('rejected','reconciled')
             AND json_extract(o.error,'$.code') IN ('request_not_written','provider_confirmed_not_received',
                 'transport_not_started','queue_withdrawn'))""",
         (encode({'code':'dispatch_not_sent','message':'原消息未送达或已撤回，可在原讨论中继续。'}), now(), epoch))
     c.execute("""UPDATE jobs SET status='queued',updated_at=? WHERE status='running' AND epoch=?
-        AND json_extract(input,'$.desktop_transport')='native_ipc_v1'
+        AND id IN (SELECT id FROM desktop_managed_jobs)
         AND coalesce(json_extract(input,'$.execution_owner'),'software')!='desktop'""", (now(), epoch))
 
 
@@ -181,13 +135,6 @@ def _stored_turn(reader, thread, turn_id):
             break
         seen.add(cursor)
     raise AIError('AI_HISTORY_LIMIT', '尚未完整核对这轮的已保存状态，原任务已保留。')
-
-
-def _interrupt(gateway, thread, turn_id, *, mode='user-stop'):
-    """Expected identity is checked by the owner; never interrupt an arbitrary latest turn."""
-    if turn_id:
-        return gateway.request_owner(thread, 'thread-follower-interrupt-turn',
-            {'conversationId': thread, 'mode': mode, 'expectedTurnId': turn_id}, version=4)
 
 
 def generate(core, job, value, settings, cancel, stop, progress, *,
@@ -228,10 +175,11 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
         connection = gateway.connect()
     if not connection.get('ready'):
         raise AIError('AI_SHARED_NOT_READY', connection.get('message', 'Codex 连接尚未就绪。'))
-    delivery = connection.get('transport', 'native_ipc_v1')
-    if delivery == desktop_queue.TRANSPORT and value.get('use_codex_session_permissions') is not True:
-        raise AIError('AI_DESKTOP_PERMISSIONS', '这项请求要求单独的只读权限。请在助手的讨论窗口点击“发送到 Codex”以使用该会话的权限，或在 Codex 原对话中继续。')
-    _mark_native(core, job, delivery)
+    if connection.get('transport') != desktop_queue.TRANSPORT:
+        raise AIError('AI_SHARED_NOT_READY', '当前连接未提供受支持的 Codex 会话队列。')
+    if value.get('use_codex_session_permissions') is not True:
+        raise AIError('AI_DESKTOP_PERMISSIONS', '请在助手窗口确认使用当前 Codex 会话权限后发送。')
+    _mark_native(core, job, desktop_queue.TRANSPORT)
     # Read the current durable binding as a service may have stopped after seed ACK.
     with core.store.connect() as c:
         prior = c.execute('SELECT * FROM conversation_operations WHERE job_id=? AND epoch=?',
@@ -278,20 +226,15 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
     thread = _uuid(thread)
     progress({'phase': 'thread_ready', 'provider_thread_id': thread,
               'provider_contract': CONTRACT, 'recovery': 'resumed' if previous else 'new'})
-    if delivery == desktop_queue.TRANSPORT:
-        with queue_factory(workspace, thread, timeout=8) as queue:
-            return _run_bound(core, job, value, thread, workspace, config, gateway, queue,
-                              reader_factory, cancel, stop, progress, clock, wait)
-    gateway.owner(thread, open_if_missing=True)
-    gateway.subscribe(thread)
-    return _run_bound(core, job, value, thread, workspace, config, gateway, None,
-                      reader_factory, cancel, stop, progress, clock, wait)
+    with queue_factory(workspace, thread, timeout=8) as queue:
+        return _run_bound(core, job, value, thread, workspace, config, queue,
+                          reader_factory, cancel, stop, progress, clock, wait)
 
 
-def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
+def _run_bound(core, job, value, thread, workspace, config, queue,
                reader_factory, cancel, stop, progress, clock, wait):
     from .desktop_reconcile import reconcile_pending
-    reconcile_pending(core, job, thread, gateway, workspace, reader_factory, queue=queue)
+    reconcile_pending(core, job, thread, queue)
     previous_operation = value.get('previous_operation') or {}
     if previous_operation.get('job_id') and previous_operation['job_id'] != job['id']:
         with core.store.connect() as c:
@@ -321,16 +264,13 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
     stage, phase = _step(core, value)
     # A checkpoint is handled by compact_stage before the next stage can dispatch.
     if phase == 'checkpointed':
-        compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
-                      reader_factory, cancel, stop, clock, wait, manual=queue is not None)
+        compact_stage(core, job, value, thread, stage, workspace, progress,
+                      reader_factory, cancel, stop, clock, wait)
         stage, phase = _step(core, value)
     step = 'model-stage-' + str(stage)
-    payload = _payload(thread, value, workspace, config.get('model'), job, stage)
-    request = payload['turnStart']['request']
-    client_id = request['clientUserMessageId']
-    method = desktop_queue.ADD if queue else START
-    if queue:
-        payload = {key: request[key] for key in ('threadId', 'clientUserMessageId', 'input')}
+    payload = _payload(thread, value, job, stage)
+    client_id = payload['clientUserMessageId']
+    method = desktop_queue.ADD
     existing = _record(core, job, step)
     if existing and existing['method'] != method:
         raise AIError('AI_DELIVERY_UNKNOWN', '此轮已有另一种连接的发送记录，请在 Codex 原会话核实。软件已保留原记录。')
@@ -344,23 +284,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
         intent = _journal(core, journal.prepare, epoch=job['epoch'], job_id=job['id'], step=step,
                           method=method, payload=payload)
     turn_id = intent.get('provider_turn_id')
-    if queue:
-        # Opening the exact conversation lets the desktop take ownership. Merely
-        # checking the connection never opens it or writes a queue entry.
-        queue.open_thread()
-    elif intent['state'] == 'prepared':
-        idle_deadline = clock() + 15
-        while True:
-            if stop.is_set():
-                raise ServiceDetached()
-            if cancel.is_set():
-                raise AIError('AI_CANCELLED', '本轮已取消，尚未发送。')
-            busy = _busy(gateway.snapshot(thread, timeout=1))
-            if busy is False:
-                break
-            if clock() >= idle_deadline:
-                raise AIError('AI_CONVERSATION_BUSY', 'Codex 正在处理原事项或尚未确认空闲；这条消息尚未发送。')
-            wait(.25)
+    queue.open_thread()
     claimed = _journal(core, journal.claim, epoch=job['epoch'], operation_id=intent['operation_id'])
     if claimed:
         try:
@@ -374,20 +298,13 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                      claim_id=claimed['claim_id'], evidence='transport_not_started')
             raise
         try:
-            if queue:
-                queue.enqueue(client_id, payload['input'])
-            else:
-                reply = gateway.request_owner(thread, START, payload, version=2)
-                if reply.get('resultType') != 'success':
-                    raise AIError('AI_DELIVERY_UNKNOWN', 'Codex 未确认这轮发送结果，正在核对原任务。')
-                turn_id = _uuid(reply['result']['result']['turn']['id'])
+            queue.enqueue(client_id, payload['input'])
             intent = _journal(core, journal.acknowledge, epoch=job['epoch'], operation_id=intent['operation_id'],
                               claim_id=claimed['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
             turn_id = intent['provider_turn_id']
         except Exception as error:
-            from .codex_ipc import IpcError
             from .desktop_seed import DesktopSeedError
-            if isinstance(error, (IpcError, DesktopSeedError)) and not error.outcome_unknown:
+            if isinstance(error, DesktopSeedError) and not error.outcome_unknown:
                 _journal(core, journal.confirm_not_sent, epoch=job['epoch'], operation_id=intent['operation_id'],
                          claim_id=claimed['claim_id'], evidence='provider_confirmed_not_received'
                          if getattr(error, 'code', '') == 'seed_request_rejected' else 'request_not_written')
@@ -396,7 +313,7 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
             # including when its transport reply is subsequently lost.
             with core.store.lock:
                 recorded = _record(core, job, step)
-                if (queue and recorded['state'] == 'acknowledged'
+                if (recorded['state'] == 'acknowledged'
                         and recorded['claim_id'] == claimed['claim_id'] and recorded['provider_turn_id']):
                     intent = recorded
                     turn_id = recorded['provider_turn_id']
@@ -407,109 +324,68 @@ def _run_bound(core, job, value, thread, workspace, config, gateway, queue,
     deadline = clock() + min(900, max(10, float(config.get('timeout_seconds', 180))))
     last_read = -float('inf')
     last_lookup = -float('inf')
-    transport = desktop_queue.TRANSPORT if queue else 'native_ipc_v1'
     if stop.is_set():
         raise ServiceDetached()
-    if queue and not turn_id and intent['state'] == 'acknowledged':
+    if not turn_id and intent['state'] == 'acknowledged':
         progress({'phase': 'desktop_queued'})
     forced_checkpoint = False
-    reader = queue
-    try:
-        while True:
-            if stop.is_set():
-                raise ServiceDetached()
-            if cancel.is_set():
-                if queue:
-                    raise AIError('AI_CANCELLED', '已停止本地等待，请在 Codex 原对话查看回合状态。')
-                if not turn_id:
-                    raise AIError('AI_CANCEL_DELIVERY_UNKNOWN', '已停止本地等待；Codex 是否收到这轮仍待核对，未声称远端已取消。')
-                _interrupt(gateway, thread, turn_id)
-                raise AIError('AI_CANCELLED', '本轮已取消。')
-            if clock() >= deadline:
-                if queue and not turn_id:
-                    from .desktop_seed import DesktopSeedError
-                    try:
-                        removed = queue.withdraw(client_id)
-                    except (DesktopSeedError, OSError):
-                        removed = False
-                    if removed:
-                        _journal(core, journal.withdrawn, epoch=job['epoch'], operation_id=intent['operation_id'],
-                                 claim_id=intent['claim_id'])
-                        raise AIError('AI_DESKTOP_QUEUE_TIMEOUT', 'Codex 尚未开始这轮。等待超时，已从队列撤回；打开原对话后可再次发送。')
-                raise AIError('AI_TIMEOUT' if turn_id else 'AI_DELIVERY_UNKNOWN',
-                              '等待这轮回传已超时。请打开 Codex 原对话查看，原任务和发送记录已保留，未重复发送。')
-            state = None
-            try:
-                if not queue:
-                    state = gateway.snapshot(thread, timeout=1)
-            except Exception:
-                from management.diagnostic_errors import log_failure
-                log_failure(recovered=True)
+    while True:
+        if stop.is_set():
+            raise ServiceDetached()
+        if cancel.is_set():
+            raise AIError('AI_CANCELLED', '已停止本地等待，请在 Codex 原对话查看回合状态。')
+        if clock() >= deadline:
             if not turn_id:
+                from .desktop_seed import DesktopSeedError
+                try:
+                    removed = queue.withdraw(client_id)
+                except (DesktopSeedError, OSError):
+                    removed = False
+                if removed:
+                    _journal(core, journal.withdrawn, epoch=job['epoch'], operation_id=intent['operation_id'],
+                             claim_id=intent['claim_id'])
+                    raise AIError('AI_DESKTOP_QUEUE_TIMEOUT', '等待超时，已撤回尚未开始的排队消息。')
+            raise AIError('AI_TIMEOUT' if turn_id else 'AI_DELIVERY_UNKNOWN',
+                          '请打开 Codex 原对话查看；原任务与发送记录已保留。')
+        if not turn_id and clock() - last_lookup >= 1:
+            last_lookup = clock()
+            from .desktop_seed import DesktopSeedError
+            try:
+                match = queue.find_turn(client_id, queue)
+            except (DesktopSeedError, OSError):
                 match = None
-                if queue and clock() - last_lookup >= 1:
-                    last_lookup = clock()
-                    from .desktop_seed import DesktopSeedError
-                    try:
-                        if reader is None:
-                            reader = reader_factory(workspace, timeout=8)
-                            reader.__enter__()
-                        match = queue.find_turn(client_id, reader)
-                    except (DesktopSeedError, OSError):
-                        if reader is not None and reader is not queue:
-                            reader.close()
-                            reader = None
-                elif not queue:
-                    match = _correlated_turn(state, client_id)
-                if match:
-                    turn_id = _uuid(match['id'] if queue else match['turnId'])
-                    intent = _journal(core, journal.acknowledge, epoch=job['epoch'], operation_id=intent['operation_id'],
-                                      claim_id=intent['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
-            if turn_id:
-                progress({'phase': 'waiting_model', 'provider_turn_id': turn_id})
-                context = progress.context_status()
-                if context and not forced_checkpoint and (context.get('phase') == 'budget_stop' or context.get('tool_calls', 0) >= 128):
-                    if not queue:
-                        _interrupt(gateway, thread, turn_id, mode='system')
-                    forced_checkpoint = True
-                observed = next((t for t in state_turns(state) if t['turnId'] == turn_id), None)
-                # Only an exact turn's terminal status proves completion. A bare idle
-                # desktop, missing streamed history or a closed app does not.
-                if _status(observed) in TERMINAL or clock() - last_read >= 5:
-                    last_read = clock()
-                    try:
-                        if reader is None:
-                            reader = reader_factory(workspace, timeout=8)
-                            reader.__enter__()
-                        stored = _stored_turn(reader, thread, turn_id)
-                    except Exception:
-                        from management.diagnostic_errors import log_failure
-                        log_failure(recovered=True)
-                        stored = None
-                        if reader is not None and reader is not queue:
-                            reader.close()
-                            reader = None
-                    if terminal_receipt(stored) or (observed and _status(observed) in TERMINAL):
-                        settled = stored if terminal_receipt(stored) else observed
-                        candidate = progress.candidate_result()
-                        if candidate:
-                            return {**candidate, 'provider': _provider(thread, workspace, turn_id, transport)}
-                        if context and (context.get('phase') in {'checkpointed', 'budget_stop'} or forced_checkpoint):
-                            progress({'phase': 'checkpointed'})
-                            return {'context_continuation': True, 'actions': [],
-                                    'summary': '本批进度已保存，继续原任务。',
-                                    'provider': _provider(thread, workspace, turn_id, transport)}
-                        raise AIError('AI_EMPTY_OUTPUT' if _status(settled) == 'completed' else 'AI_GENERATION_FAILED',
-                                      'Codex 这轮已结束，但未通过业务接口返回可核对的候选。原讨论已保留。')
-            wait(.25)
-    finally:
-        if reader is not None and reader is not queue:
-            reader.close()
+            if match:
+                turn_id = _uuid(match['id'])
+                intent = _journal(core, journal.acknowledge, epoch=job['epoch'], operation_id=intent['operation_id'],
+                                  claim_id=intent['claim_id'], provider_thread_id=thread, provider_turn_id=turn_id)
+        if turn_id and clock() - last_read >= 5:
+            last_read = clock()
+            progress({'phase': 'waiting_model', 'provider_turn_id': turn_id})
+            context = progress.context_status()
+            if context and (context.get('phase') == 'budget_stop' or context.get('tool_calls',0) >= 128):
+                forced_checkpoint = True
+            try:
+                stored = _stored_turn(queue, thread, turn_id)
+            except Exception:
+                from .diagnostic_errors import log_failure
+                log_failure(recovered=True)
+                stored = None
+            if terminal_receipt(stored):
+                candidate = progress.candidate_result()
+                provider = _provider(thread, workspace, turn_id)
+                if candidate:
+                    return {**candidate, 'provider': provider}
+                if context and (context.get('phase') in {'checkpointed','budget_stop'} or forced_checkpoint):
+                    progress({'phase':'checkpointed'})
+                    return {'context_continuation':True,'actions':[],'summary':'本批进度已保存，继续原任务。','provider':provider}
+                raise AIError('AI_EMPTY_OUTPUT' if _status(stored)=='completed' else 'AI_GENERATION_FAILED',
+                              'Codex 回合已结束，尚未收到可核对的候选；原讨论已保留。')
+        wait(.25)
 
 
-def compact_stage(core, job, value, thread, stage, gateway, workspace, progress,
-                  reader_factory, cancel, stop, clock, wait, *, manual=False):
+def compact_stage(core, job, value, thread, stage, workspace, progress,
+                  reader_factory, cancel, stop, clock, wait):
     """A checkpoint never becomes a new stage on a compaction ACK alone."""
     from .desktop_compaction import compact_stage as compact
-    return compact(core, job, value, thread, stage, gateway, workspace, progress,
-                   reader_factory, cancel, stop, clock, wait, manual=manual)
+    return compact(core, job, value, thread, stage, workspace, progress,
+                   reader_factory, cancel, stop, clock, wait)

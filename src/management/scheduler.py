@@ -1,5 +1,6 @@
 """Durable single-worker jobs and occurrence-deduplicated local schedules."""
 from __future__ import annotations
+from .desktop_jobs import is_managed
 import datetime as dt
 import json
 import logging
@@ -36,7 +37,7 @@ class Background:
             upgrade_queued(self.core,c)
             c.execute("UPDATE io_operations SET status='needs_reconciliation' WHERE status='preparing'")
             c.execute("""UPDATE jobs SET status='failed',generation=generation+1,error=?,updated_at=? WHERE status='running'
-                AND coalesce(json_extract(input,'$.desktop_transport'),'')!='native_ipc_v1'""", (encode({'code': 'interrupted', 'message': '服务在执行中断开。未自动重试，请核对已保存的产物后重新发起。'}), now()))
+                AND id NOT IN (SELECT id FROM desktop_managed_jobs)""", (encode({'code': 'interrupted', 'message': '服务在执行中断开。未自动重试，请核对已保存的产物后重新发起。'}), now()))
             conversations.reconcile(self.core, c)
             c.commit()
         for function in (self.worker, self.scheduler):
@@ -102,11 +103,10 @@ class Background:
                 if isinstance(value.get('ai_config'),dict): settings['ai']=value['ai_config']
                 settings['_discussion_epoch'] = job['epoch']
                 settings['_codex_project_dir'] = str(self.core.root/'Codex事务助手')
-                settings['_codex_bridge_dir'] = str(self.core.root/'codex-desktop-bridge')
                 progress = conversation_progress.Publisher(self.core, job, cancel, self.stop)
                 if (settings['ai'].get('execution_mode') == 'desktop_shared'
                         and not value.get('conversation_id') and not value.get('provider_thread_id')
-                        and not value.get('desktop_transport') and not value.get('context_continuation')
+                        and not is_managed(value) and not value.get('context_continuation')
                         and value.get('use_codex_session_permissions') is not True
                         and self.core.desktop_gateway.status().get('queue_ready')):
                     # A fresh standalone job has no desktop conversation to deliver
@@ -188,7 +188,7 @@ class Background:
                 candidate=get_candidate(c,job['id'])
                 current=self.core._job(c,job['id'])
                 if candidate and current['status']=='running' and current['generation']==job['generation'] and current['epoch']==self.core.store.meta(c,'epoch') and not cancel.is_set():
-                    if json.loads(current['input']).get('desktop_transport')=='native_ipc_v1':
+                    if is_managed(json.loads(current['input'])):
                         # A saved candidate is not proof that the desktop's
                         # actual turn ended. Hand only this failed worker's
                         # wait to the read-only observer; never queue a send.

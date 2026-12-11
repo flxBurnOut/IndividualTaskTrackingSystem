@@ -8,7 +8,6 @@ from management.core import Core
 from management.session_coordinator import handle,get_candidate,recover_candidates,previous
 from management.schemas import BusinessError
 from test_conversation_progress_v12 import command,claimed
-from test_codex_desktop_shim_v12 import relay
 
 @pytest.fixture
 def core(tmp_path):
@@ -115,20 +114,6 @@ def test_native_checks_rotate_past_four_busy_turns_and_ignore_old_epoch(core, mo
         session_coordinator.check_native_turns(core)
     assert batches == [['job-1','job-2','job-3','job-4'],['job-2','job-3','job-4','job-5']]
 
-def test_unacknowledged_start_owner_is_not_overwritten_before_response(relay):
-    value,engine,sent,_,desktop,manager=relay
-    manager['initialized']=True
-    value.accept(manager,{'id':1,'method':'turn/start','params':{'threadId':'t'}})
-    mapped=engine.sent[-1]['id']
-    value.receive_engine({'method':'turn/started','params':{'threadId':'t','turn':{'id':'first'}}})
-    value.accept(desktop,{'id':2,'method':'turn/start','params':{'threadId':'t'}})
-    assert len(engine.sent)==1 and sent[-1][1]['error']['code']==-32002
-    value.receive_engine({'id':3,'method':'item/tool/call','params':{'threadId':'t','turnId':'first'}})
-    assert sent[-1][0]=='management'
-    value.receive_engine({'id':mapped,'result':{'turn':{'id':'first'}}})
-    value.accept(desktop,{'id':4,'method':'turn/start','params':{'threadId':'t'}})
-    assert len(engine.sent)==2
-
 def test_native_finished_without_candidate_does_not_stay_busy(core):
     from management.session_coordinator import check_native_turns
     job,publish=claimed(core)
@@ -137,7 +122,8 @@ def test_native_finished_without_candidate_does_not_stay_busy(core):
     with core.store.connect() as c:recover_candidates(core,c)
     native=begin(core,job,'A native turn with no candidate',request_id='missing')
     class RPC:
-        def __init__(self,*args):pass
+        def __init__(self,*args,**kwargs):pass
+        def __enter__(self):return self
         def request(self,method,params):
             return {'thread':{'id':'thread1','status':{'type':'idle'}}} if method=='thread/read' else {}
         def send(self,value):pass
@@ -186,20 +172,9 @@ def test_public_ai_jobs_cannot_forge_internal_delivery_configuration(core,field)
         command(core,'create_job',{'kind':'ai','input':{'prompt':'Synthetic',field:{}}})
     assert error.value.code=='proposal_scope'
 
-def test_start_reply_after_disconnect_releases_unacknowledged_fence(relay):
-    value,engine,sent,_,desktop,manager=relay;manager['initialized']=True
-    value.accept(manager,{'id':1,'method':'turn/start','params':{'threadId':'t'}})
-    mapped=engine.sent[-1]['id']
-    value.drop_actor(manager)
-    value.receive_engine({'id':mapped,'error':{'code':-32600,'message':'synthetic rejection'}})
-    assert 't' not in value.pending_turn_owners
-    before=len(engine.sent)
-    value.accept(desktop,{'id':2,'method':'turn/start','params':{'threadId':'t'}})
-    assert len(engine.sent)==before+1
-
 @pytest.mark.parametrize('active',[False,True])
 def test_loaded_legacy_thread_reloads_only_its_own_idle_tool_connection(tmp_path,monkeypatch,active):
-    from management import ai,ai_shared,discussion_mcp,codex_project
+    from management import ai,discussion_mcp,codex_project
     calls=[]
     class RPC:
         def __init__(self,*args):self.thread_id=self.turn_id=None
@@ -217,13 +192,13 @@ def test_loaded_legacy_thread_reloads_only_its_own_idle_tool_connection(tmp_path
     monkeypatch.setattr(ai,'find_codex',lambda *a:'synthetic')
     monkeypatch.setattr(ai,'project_directory',lambda *a:tmp_path)
     monkeypatch.setattr(ai,'_isolation_overrides',lambda *a:{})
-    monkeypatch.setattr(ai_shared,'SharedAppServer',RPC)
+    monkeypatch.setattr(ai,'_AppServer',RPC)
     monkeypatch.setattr(codex_project,'project_binding',lambda *a:{'project_id':'project'})
     monkeypatch.setattr(discussion_mcp,'configuration',lambda *a:{})
     monkeypatch.setattr(discussion_mcp,'run',lambda *a:proposal())
     value={'prompt':'Continue','context':{},'conversation_id':'conversation','provider_thread_id':'old',
            'provider_project_path':str(tmp_path),'provider_contract':'desktop_candidate_tool_v1'}
-    settings={'ai':{'enabled':True,'execution_mode':'desktop_shared'},'_discussion_epoch':'epoch'}
+    settings={'ai':{'enabled':True,'execution_mode':'background'},'_discussion_epoch':'epoch'}
     if active:
         with pytest.raises(ai.AIError) as error:ai.generate(value,settings,threading.Event(),Progress())
         assert error.value.code=='AI_CONVERSATION_BUSY'

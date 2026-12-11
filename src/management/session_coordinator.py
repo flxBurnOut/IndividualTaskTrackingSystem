@@ -4,6 +4,7 @@ Operational records never advance the business revision. Candidate application
 still uses Core's epoch/revision checks and the shared command registry.
 """
 from __future__ import annotations
+from .desktop_jobs import is_managed
 import json
 import hashlib
 from .schemas import BusinessError
@@ -12,6 +13,8 @@ from .conversation_progress import IN_FLIGHT
 
 
 def initialize(c):
+    from .desktop_jobs import initialize as initialize_desktop_jobs
+    initialize_desktop_jobs(c)
     from .desktop_dispatch import initialize as initialize_dispatch
     initialize_dispatch(c)
     c.execute("""CREATE TABLE IF NOT EXISTS conversation_operations(
@@ -41,7 +44,7 @@ def initialize(c):
               AND (p.provider_turn_id=o.provider_turn_id OR
                 (p.provider_turn_id IS NULL AND j.status='running'
                  AND json_extract(j.input,'$.execution_owner')='desktop'
-                 AND json_extract(j.input,'$.desktop_transport')='native_ipc_v1')))''')
+                 AND j.id IN (SELECT id FROM desktop_managed_jobs))))''')
     c.execute('CREATE INDEX IF NOT EXISTS conversation_operation_scope ON conversation_operations(conversation_id,updated_at)')
     c.execute("""CREATE TABLE IF NOT EXISTS conversation_bindings(
         conversation_id TEXT NOT NULL,provider_thread_id TEXT NOT NULL,epoch TEXT NOT NULL,
@@ -156,7 +159,7 @@ def recover_candidates(core,c):
     for row in c.execute("""SELECT j.* FROM jobs j JOIN conversation_operations o ON o.job_id=j.id
         JOIN conversations v ON v.active_job_id=j.id
         WHERE j.status='running' AND o.candidate IS NOT NULL AND j.epoch=?
-        AND coalesce(json_extract(j.input,'$.desktop_transport'),'')!='native_ipc_v1'""",
+        AND j.id NOT IN (SELECT id FROM desktop_managed_jobs)""",
         (core.store.meta(c,'epoch'),)).fetchall():
         complete_candidate(core,c,dict(row),get_candidate(c,row['id']))
 
@@ -164,7 +167,7 @@ def recover_candidates(core,c):
 def recover_pending_native_candidates(core,c):
     """Exception observers survive service restart without becoming dispatches."""
     c.execute("""UPDATE jobs SET status='running' WHERE status='queued' AND epoch=?
-        AND json_extract(input,'$.desktop_transport')='native_ipc_v1'
+        AND id IN (SELECT id FROM desktop_managed_jobs)
         AND EXISTS(SELECT 1 FROM conversation_operations o WHERE o.job_id=jobs.id
             AND o.epoch=jobs.epoch AND o.provider_generation=jobs.generation
             AND o.pending_terminal=1 AND o.candidate IS NOT NULL)
@@ -259,7 +262,7 @@ def handle(core, action, payload):
             request={'scope':json.loads(row['scope']),'text':text}
             active=core._job(c,row['active_job_id']) if row['active_job_id'] else None
             native = c.execute("""SELECT 1 FROM conversation_operations o JOIN jobs j ON j.id=o.job_id
-                WHERE o.conversation_id=? AND o.epoch=? AND json_extract(j.input,'$.desktop_transport')='native_ipc_v1'
+                WHERE o.conversation_id=? AND o.epoch=? AND j.id IN (SELECT id FROM desktop_managed_jobs)
                 LIMIT 1""", (conversation_id, payload.get('epoch'))).fetchone()
             if native:
                 _require_native_turn(payload)
@@ -292,7 +295,7 @@ def handle(core, action, payload):
                             payload.get('_native_provider_thread_id'), payload.get('_native_provider_turn_id'))).fetchone()
                         if not receipt:
                             raise BusinessError('conversation_busy', '正在核对这条排队消息的真实回合，请稍后用同一请求编号重试。')
-                    if value.get('desktop_transport') == 'native_ipc_v1':
+                    if is_managed(value):
                         _require_native_turn(payload)
                         bound = c.execute('SELECT provider_turn_id,provider_generation FROM conversation_operations WHERE job_id=?',
                                           (active['id'],)).fetchone()
@@ -314,7 +317,7 @@ def handle(core, action, payload):
                     job=core._job(c,result['job']['id'])
                     value=json.loads(job['input']);value['execution_owner']='desktop'
                     if payload.get('_native_provider_thread_id'):
-                        value['desktop_transport'] = 'native_ipc_v1'
+                        value['desktop_managed'] = True
                     revision=core.store.meta(c,'revision')+1
                     core.store.set_meta(c,'revision',revision)
                     c.execute("UPDATE jobs SET status='running',input=?,snapshot_revision=? WHERE id=?",
@@ -350,7 +353,7 @@ def handle(core, action, payload):
                     raise BusinessError('conversation_binding_conflict','回传不属于当前事项。')
                 from .ai import validate_proposal
                 value=json.loads(job['input'])
-                if value.get('desktop_transport') == 'native_ipc_v1' or payload.get('_native_provider_thread_id'):
+                if is_managed(value) or payload.get('_native_provider_thread_id'):
                     from .discussion_identity import check_turn
                     check_turn(core,c,job,payload,active=False,generation=payload.get('generation'))
                 candidate=validate_proposal(payload.get('proposal'),set(value['allowed_commands']))
@@ -376,7 +379,7 @@ def handle(core, action, payload):
                 candidate['provider']={'kind':'codex_app_server','thread_id':conversation['provider_thread_id'],
                     'contract':'desktop_mcp_v3','project_path':str(core.root/'Codex事务助手'),'recovery':'resumed'}
                 c.execute('UPDATE conversation_operations SET candidate=?,candidate_fingerprint=?,updated_at=? WHERE job_id=?',(encode(candidate),fingerprint,now(),job['id']))
-                if value.get('execution_owner')=='desktop' and value.get('desktop_transport') != 'native_ipc_v1':
+                if value.get('execution_owner')=='desktop' and not is_managed(value):
                     complete_candidate(core,c,job,candidate)
                 # Native candidate ACK does not finish its provider turn. Keep
                 # running/active until desktop_native_turns verifies exact end.
@@ -505,10 +508,7 @@ def check_native_turns(core, rpc_factory=None):
     """Reconcile finished desktop turns that never returned a candidate.
     Read-only provider requests only. Network uncertainty remains pending.
     """
-    import threading
-    from pathlib import Path
-    from .ai import find_codex
-    from .ai_shared import SharedAppServer
+    from .desktop_seed import PlainAppServer, configured_cli_options
     with core.store.lock, core.store.connect() as c:
         settings = core.store.meta(c,'settings')
         epoch = core.store.meta(c,'epoch')
@@ -518,14 +518,14 @@ def check_native_turns(core, rpc_factory=None):
             LEFT JOIN conversation_operations o ON o.job_id=j.id AND o.epoch=j.epoch
             WHERE j.status='running' AND j.epoch=? AND (
                 (json_extract(j.input,'$.execution_owner')='desktop' AND v.id IS NOT NULL)
-                OR (json_extract(j.input,'$.desktop_transport')='native_ipc_v1'
+                OR (j.id IN (SELECT id FROM desktop_managed_jobs)
                     AND o.pending_terminal=1 AND o.candidate IS NOT NULL
                     AND (v.id IS NOT NULL OR json_extract(j.input,'$.conversation_id') IS NULL)))
             ORDER BY j.rowid <= ?, j.rowid LIMIT 4""", (epoch, cursor if last_epoch==epoch else 0))]
         # Advance by one even when the first read consumes the whole time budget.
         core.native_poll_cursor = (epoch, jobs[0]['poll_row'] if jobs else 0)
     if not jobs:return
-    native_jobs = [job for job in jobs if json.loads(job['input']).get('desktop_transport') == 'native_ipc_v1']
+    native_jobs = [job for job in jobs if is_managed(json.loads(job['input']))]
     if native_jobs:
         from .desktop_native_turns import check_native_turns as check_ordinary_desktop
         check_ordinary_desktop(core, native_jobs)
@@ -533,16 +533,15 @@ def check_native_turns(core, rpc_factory=None):
     if not jobs:return
     rpc=None
     try:
-        rpc=(rpc_factory or SharedAppServer)(find_codex(settings.get('ai',{}).get('executable')),
-            Path(core.root/'Codex事务助手'),threading.Event(),5,core.root/'codex-desktop-bridge')
-        rpc.request('initialize',{'clientInfo':{'name':'personal_management_reconcile','version':'1'},'capabilities':{'experimentalApi':True}})
-        rpc.send({'method':'initialized','params':{}})
+        workspace = core.root/'Codex事务助手'
+        rpc = (rpc_factory or PlainAppServer)(workspace,timeout=5,**configured_cli_options(settings.get('ai',{})))
+        rpc.__enter__()
         for job in jobs:
             with core.store.connect() as c:
                 op=c.execute('SELECT * FROM conversation_operations WHERE job_id=?',(job['id'],)).fetchone()
             if not op or not op['provider_thread_id']:continue
             remote=rpc.request('thread/read',{'threadId':op['provider_thread_id'],'includeTurns':False}).get('thread',{})
-            if (remote.get('status') or {}).get('type')!='idle':continue
+            if remote.get('id') != op['provider_thread_id'] or (remote.get('status') or {}).get('type')!='idle':continue
             with core.store.lock,core.store.connect() as c:
                 c.execute('BEGIN IMMEDIATE')
                 current=core._job(c,job['id'])

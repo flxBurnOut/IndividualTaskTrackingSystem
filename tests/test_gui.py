@@ -448,7 +448,7 @@ def test_job_adoption_waits_for_full_selected_details(app):
 def test_jobs_window_keeps_explanation_and_actions_readable_in_narrow_window(app, font_size):
     from management.gui_workflows import JobsDialog
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
     from test_ux_workflows_v2 import ControlledBridge
     from PySide6.QtWidgets import QPushButton
     previous, profile = current_appearance(), visual_style()

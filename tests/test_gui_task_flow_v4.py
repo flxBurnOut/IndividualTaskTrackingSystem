@@ -230,7 +230,7 @@ def test_today_chinese_warning_and_empty_plan_text_fit_after_resize(app, font_si
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QFrame
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import set_visual_style, visual_style
+    from visual_style_fixture import set_visual_style, visual_style
 
     old_style, old_appearance = visual_style(), current_appearance()
     set_visual_style('glass')

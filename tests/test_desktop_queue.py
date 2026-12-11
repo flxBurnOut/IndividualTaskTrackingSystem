@@ -5,7 +5,6 @@ import pytest
 from management import desktop_queue as queue
 from management import codex_workspace
 from management.desktop_gateway import DesktopGateway
-from management.codex_ipc import DesktopPipeMissing, IpcIdentityError
 from management.desktop_seed import DesktopSeedError, PlainAppServer
 
 
@@ -19,7 +18,6 @@ def test_default_queue_reports_individual_abilities_without_legacy_or_activation
     registration = SimpleNamespace(version='future', executable='synthetic.exe')
     monkeypatch.setattr('management.desktop_gateway.cached_registration', lambda **kw: registration)
     monkeypatch.setattr('management.desktop_gateway.desktop_running', lambda inst: False)
-    monkeypatch.setattr(gateway, '_attach', lambda **kw: pytest.fail('Unexpected legacy discovery'))
     monkeypatch.setattr('management.codex_project.project_binding', lambda w: {'project_id': 'same'})
     calls = []
     abilities = {'read_progress': True, 'send_message': True, 'withdraw_queued': False, 'stop_started': False}
@@ -27,7 +25,7 @@ def test_default_queue_reports_individual_abilities_without_legacy_or_activation
         calls.append(binding['project_id'])
         return dict(abilities)
     monkeypatch.setattr(queue, 'probe', probe)
-    monkeypatch.setattr('management.desktop_gateway.activate_codex', lambda: pytest.fail('passive status launched app'))
+    monkeypatch.setattr('management.codex_installation.activate_codex', lambda: pytest.fail('passive status launched app'))
     status = gateway.status()
     assert status['ready'] and status['queue_ready'] and status['desktop_open'] is False
     assert status['capabilities'] == abilities and status['mcp_ready'] is None
@@ -119,3 +117,19 @@ def test_codex_added_root_keys_survive_a_managed_service_upgrade(tmp_path):
     assert codex_workspace._parse_config(result)['mcp_servers']['personal_management']['tool_timeout_sec'] == 301
     with pytest.raises(codex_workspace.WorkspaceError, match='修改'):
         codex_workspace._configuration(modified.replace('tool_timeout_sec = 300', 'tool_timeout_sec = 5'), upgraded)
+
+def test_legacy_and_current_job_ownership_match_sql_without_changing_delivery(tmp_path):
+    import json
+    from management.storage import Store, now
+    from management.desktop_jobs import is_managed
+    store=Store(tmp_path/'data')
+    cases=[({},False),({'desktop_transport':'native_ipc_v1'},True),
+           ({'desktop_managed':True,'desktop_delivery':'app_server_queue'},True),
+           ({'desktop_managed':False,'desktop_transport':'native_ipc_v1'},False)]
+    with store.connect() as c:
+        for index,(value,expected) in enumerate(cases):
+            identifier=str(index)
+            c.execute("INSERT INTO jobs(id,kind,status,input,epoch,snapshot_revision,created_at,updated_at) VALUES (?,'ai','queued',?,'epoch',0,?,?)",
+                      (identifier,json.dumps(value),now(),now()))
+            assert is_managed(value) is expected
+            assert bool(c.execute('SELECT 1 FROM desktop_managed_jobs WHERE id=?',(identifier,)).fetchone()) is expected

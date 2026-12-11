@@ -17,31 +17,15 @@ TURN = '00000000-0000-4000-8000-000000000020'
 
 
 class Gateway:
-    def __init__(self, state):
-        self.state = state
-        self.history_state = copy.deepcopy(state)
-        self.stream = SimpleNamespace(revision=1, owner_client_id='trusted-owner')
-        self.calls = []
-        self.loaded = False
-        self.advance_revision = True
-        self.reply = {'resultType': 'success', 'result': {'revision': 3}}
-    def snapshot(self, thread, timeout=1):
-        assert thread == THREAD
-        self.calls.append(('snapshot', timeout))
-        if self.loaded:
-            if self.advance_revision:self.stream.revision=3
-            return self.history_state
-        return self.state
-    def subscribe(self, thread):
-        assert thread == THREAD
-        self.calls.append(('subscribe', thread))
-        return self.stream
-    def request_owner(self, thread, method, params, version, timeout):
-        assert thread == THREAD and method == 'thread-follower-load-complete-history'
-        assert params == {'conversationId': THREAD} and version == 1 and timeout == 10
-        self.calls.append((method, params))
-        self.loaded=True
-        return self.reply
+    def __init__(self,state):
+        self.state=state
+        self.calls=[]
+    def find_turn(self, client_id, reader):
+        self.calls.append(('find_turn',client_id))
+        hits=[t['turnId'] for t in self.state['turns'] if t['params']['clientUserMessageId']==client_id]
+        return {'id':hits[0]} if len(hits)==1 else None
+    def request(self,method,params):
+        return self.reader.request(method,params)
 
 
 class Reader:
@@ -75,9 +59,9 @@ def pending(tmp_path, monkeypatch):
     reader=Reader({'id':TURN,'status':'completed','completedAt':12345})
     clock=[0.0]
     monkeypatch.setattr(reconcile,'_clock',lambda:clock[0])
-    monkeypatch.setattr(reconcile,'_pause',lambda seconds:clock.__setitem__(0,clock[0]+seconds))
+    gateway.reader=reader
     job={'id':new,'epoch':epoch}
-    def run():return reconcile.reconcile_pending(core,job,THREAD,gateway,Path(store.root),lambda *a,**k:reader)
+    def run():return reconcile.reconcile_pending(core,job,THREAD,gateway)
     def saved():
         with store.connect() as c:return dict(c.execute('SELECT * FROM desktop_dispatches WHERE operation_id=?',(record['operation_id'],)).fetchone())
     return core,job,record,gateway,reader,run,saved
@@ -90,20 +74,11 @@ def test_unknown_snapshot_match_and_terminal_ack_without_business_changes(pendin
         state=core.store.state(c)
     assert run() is None
     assert saved()['state']=='acknowledged' and saved()['provider_turn_id']==TURN
-    assert reader.closed and not any(call[0].startswith('thread-follower') for call in gateway.calls)
+    assert not reader.closed and not any(call[0].startswith('thread-follower') for call in gateway.calls)
     with core.store.connect() as c:
         assert jobs==[tuple(row) for row in c.execute('SELECT * FROM jobs ORDER BY id')]
         assert core.store.state(c)==state
         assert c.execute('SELECT count(*) FROM receipts').fetchone()[0]==0
-
-
-def test_missing_snapshot_loads_history_and_waits_for_its_revision(pending):
-    core,job,record,gateway,reader,run,saved=pending
-    gateway.state={'id':THREAD,'threadRuntimeStatus':{'type':'idle'},'turns':[]}
-    assert run() is None
-    assert saved()['state']=='acknowledged'
-    assert sum(call[0]=='thread-follower-load-complete-history' for call in gateway.calls)==1
-    assert gateway.stream.revision==3
 
 
 def test_missing_turn_is_not_proof_of_non_delivery_even_when_idle(pending):
@@ -118,7 +93,7 @@ def test_missing_turn_is_not_proof_of_non_delivery_even_when_idle(pending):
 def test_active_match_retains_turn_identity_and_remains_busy_on_repeated_calls(pending):
     core,job,record,gateway,reader,run,saved=pending
     gateway.state['turns'][0]['status']='inProgress'
-    reader.turn={'id':TURN,'status':'failed','completedAt':None}
+    reader.turn={'id':TURN,'status':'inProgress','completedAt':None}
     for _ in range(2):
         with pytest.raises(AIError) as error:run()
         assert error.value.code=='AI_CONVERSATION_BUSY'
@@ -131,18 +106,6 @@ def test_acknowledged_terminal_is_idempotent_and_does_not_read_or_send_again(pen
     run();count=len(gateway.calls);reads=len(reader.calls)
     run()
     assert len(gateway.calls)==count and len(reader.calls)==reads
-
-
-@pytest.mark.parametrize('kind',['protocol_error','missing_revision','stale_revision'])
-def test_load_ack_without_valid_revised_snapshot_does_not_reconcile(pending,kind):
-    core,job,record,gateway,reader,run,saved=pending
-    gateway.state={'id':THREAD,'turns':[]}
-    if kind=='protocol_error':gateway.reply={'resultType':'error','error':'synthetic'}
-    elif kind=='missing_revision':gateway.reply={'resultType':'success','result':{}}
-    else:gateway.advance_revision=False
-    with pytest.raises(AIError) as error:run()
-    assert error.value.code=='AI_DELIVERY_UNKNOWN'
-    assert saved()['state']=='uncertain' and saved()['provider_turn_id'] is None
 
 
 def test_ambiguous_client_message_match_is_never_guessed(pending):
@@ -167,11 +130,12 @@ def test_exact_persisted_terminal_is_sufficient_when_stream_has_no_terminal_stat
     assert run() is None and saved()['state']=='acknowledged'
 
 
-def test_trusted_terminal_snapshot_survives_temporary_official_reader_failure(pending, monkeypatch):
+def test_missing_official_terminal_receipt_keeps_old_dispatch_pending(pending, monkeypatch):
     core,job,record,gateway,reader,run,saved=pending
     def unavailable(*args, **kwargs):raise ConnectionError('synthetic reader unavailable')
     monkeypatch.setattr(reader,'request',unavailable)
-    assert run() is None and saved()['state']=='acknowledged'
+    with pytest.raises(AIError):run()
+    assert saved()['state']=='uncertain'
 
 
 def test_other_turn_terminal_receipt_cannot_complete_this_dispatch(pending):

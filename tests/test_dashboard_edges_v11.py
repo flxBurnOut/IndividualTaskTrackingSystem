@@ -342,7 +342,7 @@ def test_today_actions_keep_content_width_and_wrap_without_wide_cards(app, font_
 def test_today_legacy_profile_request_preserves_current_controls_pending_state_and_input(app):
     from PySide6.QtWidgets import QFrame, QLineEdit
     from management.gui_theme import apply_appearance, current_appearance
-    from management.gui_visual_profile import visual_style, set_visual_style
+    from visual_style_fixture import visual_style, set_visual_style
     old_appearance = current_appearance()
     bridge = ControlledBridge(); page = TodayPage(bridge)
     draft = QLineEdit('Unsaved synthetic draft', page)

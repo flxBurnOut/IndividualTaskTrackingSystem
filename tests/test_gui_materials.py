@@ -14,7 +14,7 @@ from management import gui_materials
 from management.appearance import DEFAULT_APPEARANCE
 from management.gui_materials import AnimatedTabWidget, AppCanvas, GlassPanel, NavigationButton, PageTransition, TabTransition
 from management.gui_theme import apply_appearance, color, current_appearance
-from management.gui_visual_profile import set_visual_style, visual_style
+from visual_style_fixture import set_visual_style, visual_style
 
 
 def wait_for_frame(predicate, timeout=1.5):

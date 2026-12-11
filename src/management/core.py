@@ -1049,7 +1049,7 @@ class Core:
         if name in {"create_job", "create_artifact_job"}:
             if name == 'create_job' and p.get('kind') == 'ai':
                 internal={'source_owner_scope','analyze_materials','context_operation_id','context','scope_title','ai_config','previous_operation','execution_owner','conversation_id','conversation_scope','provider_thread_id','provider_project_path','provider_contract','history','local_images','source_versions','source_ids','plan_baseline','note_workflow'}
-                if (internal | {'desktop_transport', 'desktop_delivery'}) & set(p.get('input') or {}):
+                if (internal | {'desktop_transport', 'desktop_delivery','desktop_managed'}) & set(p.get('input') or {}):
                     raise BusinessError('proposal_scope','会话与图片输入必须由正式讨论入口根据已保存资料建立。')
             return {"job": self.create_job(c, name, p, rid)}
         if name=='resume_context_operation':

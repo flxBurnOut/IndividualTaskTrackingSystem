@@ -172,7 +172,7 @@ def test_discussion_long_context_and_attachment_text_fit_after_font_change(chat,
     from pathlib import Path
     from PySide6.QtWidgets import QLabel,QPushButton
     from management.gui_theme import apply_appearance,current_appearance
-    from management.gui_visual_profile import set_visual_style,visual_style
+    from visual_style_fixture import set_visual_style,visual_style
     dialog,bridge=chat;previous=current_appearance();profile=visual_style();failures=[]
     try:
         set_visual_style('glass');apply_appearance(app,{'theme':theme,'font_size':font_size})

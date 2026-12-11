@@ -5,7 +5,7 @@ Appearance and accent preferences still belong to normal settings.
 """
 from __future__ import annotations
 
-from .data_space import require_channel_dir
+from management.data_space import require_channel_dir
 
 
 def visual_style() -> str:

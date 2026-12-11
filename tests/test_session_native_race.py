@@ -89,6 +89,7 @@ def test_previous_job_unresolved_journal_blocks_new_dispatch_even_if_phase_was_o
         conversations.update_job(core, c, old_job, 'failed', {'code': 'AI_DELIVERY_UNKNOWN', 'message': 'Synthetic unknown'})
     job, progress = claimed(core)
     value = json.loads(job['input'])
+    value['use_codex_session_permissions']=True
     assert job['id'] != old_job['id'] and value['provider_thread_id'] == THREAD
     business_tables = ('entities', 'links', 'receipts', 'changes')
     with core.store.connect() as c:
@@ -104,7 +105,7 @@ def test_previous_job_unresolved_journal_blocks_new_dispatch_even_if_phase_was_o
                         progress.stop, progress, seed=lambda *a, **k: pytest.fail('No replacement thread'),
                         reader_factory=Reader, wait=lambda _: None)
     assert error.value.code == 'AI_DELIVERY_UNKNOWN'
-    assert [method for method, _ in gateway.calls] == ['thread-follower-load-complete-history']
+    assert not gateway.queue.sent
     assert not any(method == native.START for method, _ in gateway.calls) and not seeds
     with core.store.connect() as c:
         assert {table: [tuple(row) for row in c.execute(f'SELECT * FROM {table} ORDER BY rowid')]

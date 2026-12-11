@@ -19,21 +19,7 @@ from .mcp_pages import PAGE_QUERIES, PageQuery, page as business_page, validate_
 
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-INSTRUCTIONS = (
-    "个人事务管理业务接口，仅连接所属的正式数据空间。每个新任务及每轮业务处理先读取最新上下文。所有写入经业务命令，"
-    "必须携带读取所得 epoch、revision 和唯一 request_id；重试使用同一 ID 与同一内容。"
-    "旧聊天不是当前事实。未确认保持未知，完成/出席/学习/提交/掌握分别记录。"
-    "事实更新不自动重排计划。不要访问数据库、工作簿或生成写库脚本。普通操作由你推理，"
-    "不会再次启动后台 AI。优先 prepare_context 并用统一分页工具读取完整约束；遇到冲突重新读取并处理，"
-    "不可更换版本号盲重试。只有成功回执表示写入成功。"
-    "读取按服务返回的 mode、next_action 接续：ordinary_mcp 的累计用量只是提醒，"
-    "沿原 operation_id 和游标继续读取；yield 只保存进度，不会安排后台自动续跑。"
-    "上下文整理由 Codex 宿主负责。旧读取停在检查点时先用 operation_status 恢复原操作，"
-    "不更换模式、不新建操作绕过限制，也不把读取边界报成文件不存在。"
-    "批量资料优先 read_material_batch/checkpoint_context_batch，独立详情或集合用 read_context_batch；逐项保留版本和续读位置。"
-    "如果当前会话关联软件事项，每轮先 begin_discussion，最后 submit_candidate；"
-    "身份由 Codex 调用上下文提供，不能指定其他会话。受管事项只返回候选，由用户在软件确认。"
-)
+from .assistant_guidance import MCP_INSTRUCTIONS as INSTRUCTIONS
 
 QueryName = Literal[PageQuery, "state", "settings", "capabilities"]
 CommandName = Literal[

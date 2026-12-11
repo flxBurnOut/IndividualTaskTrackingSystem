@@ -1,5 +1,6 @@
 """Provider stage boundaries and recovery without creating successor tasks."""
 from __future__ import annotations
+from .desktop_jobs import is_managed
 import json
 import time
 from .storage import encode,now
@@ -84,7 +85,7 @@ def requeue(core,c,job,*,provider=None,error=None,restart=False):
 def recover(core,c):
     for row in c.execute("""SELECT j.* FROM jobs j JOIN context_operations o ON o.job_id=j.id
         WHERE j.status='running' AND j.epoch=?""",(core.store.meta(c,'epoch'),)).fetchall():
-        if json.loads(row['input']).get('desktop_transport') == 'native_ipc_v1':
+        if is_managed(json.loads(row['input'])):
             continue
         requeue(core,c,dict(row),restart=True)
 

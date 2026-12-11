@@ -261,7 +261,7 @@ def test_five_habit_editors_scroll_without_moving_or_covering_save_controls(app,
 def test_habits_groups_reflow_and_compact_actions_preserve_unsaved_reminders(app,tmp_path,monkeypatch,theme,font_size):
     from PySide6.QtCore import QTime
     from management.gui_theme import apply_appearance,current_appearance
-    from management.gui_visual_profile import set_visual_style,visual_style
+    from visual_style_fixture import set_visual_style,visual_style
     previous=current_appearance();profile=visual_style();dialog=None
     folder=Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR',str(tmp_path)));folder.mkdir(parents=True,exist_ok=True)
     core=Core(tmp_path);bridge=QueuedCoreBridge(core)
@@ -308,7 +308,7 @@ def test_habits_groups_reflow_and_compact_actions_preserve_unsaved_reminders(app
 
 def test_habit_editor_narrow_fields_and_theme_change_keep_draft(app):
     from management.gui_theme import apply_appearance,current_appearance
-    from management.gui_visual_profile import set_visual_style,visual_style
+    from visual_style_fixture import set_visual_style,visual_style
     previous=current_appearance();profile=visual_style();editor=None
     bridge=ControlledBridge()
     try:
@@ -333,7 +333,7 @@ def test_habits_all_sections_and_editor_explanations_are_not_vertically_clipped(
     from PySide6.QtWidgets import QLabel
     from management.gui_habits import HABIT_CHOICES
     from management.gui_theme import apply_appearance,current_appearance
-    from management.gui_visual_profile import set_visual_style,visual_style
+    from visual_style_fixture import set_visual_style,visual_style
     previous=current_appearance();profile=visual_style();dialog=editor=None;failures=[]
     core=Core(tmp_path);bridge=QueuedCoreBridge(core)
     def check_labels(host,context):

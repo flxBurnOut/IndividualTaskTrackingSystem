@@ -47,28 +47,6 @@ class Progress:
         self.resets += 1
 
 
-class Gateway:
-    def __init__(self, space):
-        self.space, self.calls = space, []
-        self.compactions = 0
-        self.disconnect_after_dispatch = False
-        self.compaction_reply = {'resultType': 'success',
-            'result': {'method': compact.METHOD, 'result': {'ok': True}}}
-
-    def request_owner(self, thread, method, params, *, version):
-        self.calls.append((thread, method, copy.deepcopy(params), version))
-        if method == compact.METHOD:
-            record = _record(self.space.core, self.space.job, 'compact-stage-0')
-            assert record['state'] == 'sending' and record['attempt'] == 1
-            assert record['claim_id']
-            assert params == {'conversationId': THREAD} and version == 1
-            self.compactions += 1
-            if self.disconnect_after_dispatch:
-                raise ConnectionError('Synthetic disconnect after bytes were sent')
-            return copy.deepcopy(self.compaction_reply)
-        return {'resultType': 'success', 'result': {'ok': True}}
-
-
 class Readers:
     def __init__(self, space, mode='complete'):
         self.space, self.mode = space, mode
@@ -92,7 +70,7 @@ class Readers:
         if self.fail_reads:
             self.fail_reads -= 1
             raise ConnectionError('Synthetic read outage')
-        dispatched = self.space.gateway.compactions > 0 or self.space.recovering
+        dispatched = self.space.recovering or any(e['phase']=='desktop_compaction' for e in self.space.progress.events)
         if params['itemsView'] == 'full':
             assert params['limit'] == 10 and params['sortDirection'] == 'desc'
             if self.on_items:
@@ -192,7 +170,7 @@ def space(tmp_path, monkeypatch):
         operation_id=operation_id, workspace=tmp_path, cancel=threading.Event(), stop=threading.Event(),
         clock=Clock(), recovering=False)
     result.progress = Progress(core, operation_id)
-    result.gateway = Gateway(result)
+    result.gateway = SimpleNamespace(calls=[])
     result.readers = Readers(result)
     with store.connect() as c:
         record = journal.prepare(c, epoch=epoch, job_id=job_id, step='model-stage-0',
@@ -203,10 +181,10 @@ def space(tmp_path, monkeypatch):
     return result
 
 
-def run(space, stage=0, *, manual=False):
+def run(space, stage=0):
     return compact.compact_stage(space.core, space.job, space.value, THREAD, stage,
-        space.gateway, space.workspace, space.progress, space.readers,
-        space.cancel, space.stop, space.clock, space.clock.wait, manual=manual)
+        space.workspace, space.progress, space.readers,
+        space.cancel, space.stop, space.clock, space.clock.wait)
 
 
 def context(space):
@@ -217,7 +195,7 @@ def context(space):
 def recover_intent(space, state, *, turn_id=None):
     with space.core.store.connect() as c:
         intent = journal.prepare(c, epoch=space.job['epoch'], job_id=space.job['id'],
-            step='compact-stage-0', method=compact.METHOD, payload={'conversationId': THREAD})
+            step='compact-stage-0', method='thread-follower-compact-thread', payload={'conversationId': THREAD})
         claimed = journal.claim(c, epoch=space.job['epoch'], operation_id=intent['operation_id'])
         key = dict(epoch=space.job['epoch'], operation_id=intent['operation_id'], claim_id=claimed['claim_id'])
         if state == 'uncertain':
@@ -233,7 +211,7 @@ def test_queue_compaction_observes_the_owner_without_dispatching_a_private_comma
         if any(event['phase'] == 'desktop_compaction' for event in space.progress.events):
             space.recovering = True
     space.clock.on_wait = owner_compacts
-    run(space, manual=True)
+    run(space)
     receipt = _record(space.core, space.job, 'compact-stage-0')
     assert receipt['method'] == 'observe-compaction' and receipt['provider_turn_id'] == COMPACT
     assert not space.gateway.calls and space.progress.resets == 1
@@ -248,41 +226,10 @@ def test_completed_new_compaction_advances_once_after_durable_intent_and_exact_i
     assert before['checkpoint'] == after['checkpoint']
     record = _record(space.core, space.job, 'compact-stage-0')
     assert record['state'] == 'acknowledged' and record['provider_turn_id'] == COMPACT
-    assert record['attempt'] == 1 and space.gateway.compactions == 1
+    assert record['attempt'] == 1 and not space.gateway.calls
     assert all(reader.closed for reader in space.readers.instances)
     assert ('thread/turns/list', {'threadId': THREAD,
         'limit': 10, 'sortDirection': 'desc', 'itemsView': 'full'}) in space.readers.calls
-
-
-@pytest.mark.parametrize('nested', [True, False])
-def test_compaction_acknowledges_native_envelope_and_flat_compatibility_without_claiming_completion(space, nested):
-    result = {'method': compact.METHOD, 'result': {'ok': True}} if nested else {'ok': True}
-    space.gateway.compaction_reply = {'resultType': 'success', 'result': result}
-    space.readers.mode = 'ack_only'
-    before = context(space)
-    with pytest.raises(AIError) as error:
-        run(space)
-    assert error.value.code == 'AI_COMPACTION_PENDING'
-    record = _record(space.core, space.job, 'compact-stage-0')
-    assert record['state'] == 'acknowledged' and record['provider_turn_id'] is None
-    assert record['attempt'] == 1 and space.gateway.compactions == 1
-    assert context(space) == before and space.progress.resets == 0
-
-
-@pytest.mark.parametrize('result', [
-    {'ok': False}, {'ok': 1}, {'result': {'ok': False}}, {'result': {'ok': 1}},
-    {'ok': True, 'result': None}, {'result': {}},
-])
-def test_malformed_or_nontrue_compaction_ack_stays_uncertain_without_replaying(space, result):
-    space.gateway.compaction_reply = {'resultType': 'success', 'result': result}
-    space.readers.mode = 'ack_only'
-    before = context(space)
-    with pytest.raises(AIError):
-        run(space)
-    record = _record(space.core, space.job, 'compact-stage-0')
-    assert record['state'] == 'uncertain' and record['provider_turn_id'] is None
-    assert record['attempt'] == 1 and space.gateway.compactions == 1
-    assert context(space) == before and space.progress.resets == 0
 
 
 def test_full_view_marker_needs_no_unsupported_items_api(space):
@@ -338,7 +285,7 @@ def test_ack_or_unrelated_history_cannot_reset_quota_and_timeout_keeps_checkpoin
         run(space)
     assert error.value.code == 'AI_COMPACTION_PENDING'
     assert space.progress.resets == 0 and context(space) == before
-    assert space.gateway.compactions == 1
+    assert not space.gateway.calls
     assert all(reader.closed for reader in space.readers.instances)
 
 
@@ -357,19 +304,11 @@ def test_known_compaction_identity_is_read_exactly_on_resume(space):
     assert all(params.get('turnId', COMPACT) == COMPACT for method, params in space.readers.calls)
 
 
-def test_disconnect_after_actual_dispatch_is_reconciled_without_replay(space):
-    space.gateway.disconnect_after_dispatch = True
-    run(space)
-    assert space.gateway.compactions == 1 and space.progress.resets == 1
-    record = _record(space.core, space.job, 'compact-stage-0')
-    assert record['provider_turn_id'] == COMPACT and record['state'] == 'acknowledged'
-
-
 @pytest.mark.parametrize('mode', ['turn_pages', 'item_pages', 'lag'])
 def test_paginated_or_delayed_completion_is_observed_before_advancing(space, mode):
     space.readers.mode = mode
     run(space)
-    assert space.progress.resets == 1 and space.gateway.compactions == 1
+    assert space.progress.resets == 1 and not space.gateway.calls
     if mode == 'turn_pages':
         assert any(params.get('cursor') == 'turn-page-2' for _, params in space.readers.calls)
     if mode == 'item_pages':
@@ -394,7 +333,7 @@ def test_partial_terminal_status_without_valid_completion_time_is_not_final(spac
         run(space)
     assert error.value.code == 'AI_COMPACTION_PENDING'
     assert space.progress.resets == 0 and context(space) == before
-    assert space.gateway.compactions == 1
+    assert not space.gateway.calls
 
 
 @pytest.mark.parametrize('mode', ['failed', 'interrupted'])
@@ -407,7 +346,7 @@ def test_failed_compaction_keeps_checkpoint_and_never_dispatches_a_successor(spa
     assert context(space) == before and space.progress.resets == 0
     with pytest.raises(AIError):
         run(space)
-    assert space.gateway.compactions == 1
+    assert not space.gateway.calls
 
 
 def test_cancel_interrupts_only_the_exact_observed_running_compaction(space):
@@ -416,9 +355,7 @@ def test_cancel_interrupts_only_the_exact_observed_running_compaction(space):
     with pytest.raises(AIError) as error:
         run(space)
     assert error.value.code == 'AI_CANCELLED'
-    interruptions = [call for call in space.gateway.calls if call[1] == 'thread-follower-interrupt-turn']
-    assert len(interruptions) == 1
-    assert interruptions[0][2] == {'conversationId': THREAD, 'mode': 'user-stop', 'expectedTurnId': COMPACT}
+    assert not space.gateway.calls
     assert space.progress.resets == 0
 
 
@@ -427,7 +364,7 @@ def test_cancel_with_no_exact_compaction_identity_never_interrupts_latest_turn(s
     space.clock.on_wait = space.cancel.set
     with pytest.raises(AIError):
         run(space)
-    assert [c[1] for c in space.gateway.calls] == [compact.METHOD]
+    assert space.gateway.calls == []
 
 
 def test_service_stop_detaches_without_interrupting_desktop_work(space):
@@ -436,7 +373,7 @@ def test_service_stop_detaches_without_interrupting_desktop_work(space):
     before = context(space)
     with pytest.raises(ServiceDetached):
         run(space)
-    assert [c[1] for c in space.gateway.calls] == [compact.METHOD]
+    assert space.gateway.calls == []
     assert context(space) == before and space.progress.resets == 0
     assert all(reader.closed for reader in space.readers.instances)
 
@@ -473,7 +410,7 @@ def test_changed_job_generation_cannot_advance_old_stage(space):
 def test_history_reconnect_performs_only_reads_and_dispatch_remains_once(space):
     space.readers.fail_reads = 1
     run(space)
-    assert len(space.readers.instances) == 2 and space.gateway.compactions == 1
+    assert len(space.readers.instances) == 2 and not space.gateway.calls
     assert all(method == 'thread/turns/list' for method, _ in space.readers.calls)
 
 
@@ -521,7 +458,7 @@ def manual_baseline(space, *, epoch=None, thread=THREAD, native=True, remove_jou
 def test_manual_native_checkpoint_uses_its_trusted_operation_turn_as_baseline(space):
     manual_baseline(space)
     run(space)
-    assert space.progress.resets == 1 and space.gateway.compactions == 1
+    assert space.progress.resets == 1 and not space.gateway.calls
     assert context(space)['stage'] == 1
 
 
@@ -558,7 +495,10 @@ def test_manual_baseline_survives_compaction_progress_and_service_reattachment(s
                           (event['provider_turn_id'], space.job['id']))
     monkeypatch.setattr(Progress, '__call__', persist_like_publisher)
     space.readers.mode = 'running'
-    space.clock.on_wait = space.stop.set
+    def detach_after_observation():
+        record=_record(space.core, space.job, 'compact-stage-0')
+        if record and record['provider_turn_id']==COMPACT:space.stop.set()
+    space.clock.on_wait = detach_after_observation
     with pytest.raises(ServiceDetached):
         run(space)
     assert _record(space.core, space.job, 'compact-stage-0')['provider_turn_id'] == COMPACT
@@ -569,4 +509,4 @@ def test_manual_baseline_survives_compaction_progress_and_service_reattachment(s
     space.clock.on_wait = None
     space.readers.mode = 'complete'
     run(space)
-    assert space.gateway.compactions == 1 and space.progress.resets == 1
+    assert not space.gateway.calls and space.progress.resets == 1

@@ -5,6 +5,7 @@ desktop idle state, latest-turn guess, shim, or model dispatch is used here.
 """
 from __future__ import annotations
 
+from .desktop_jobs import is_managed
 import json
 import time
 import uuid
@@ -33,7 +34,7 @@ def _binding(core, c, expected):
         return None
     current = dict(row)
     value = json.loads(current['input'])
-    if value.get('desktop_transport') != 'native_ipc_v1':
+    if not is_managed(value):
         return None
     op = c.execute('SELECT * FROM conversation_operations WHERE job_id=? AND epoch=?',
                    (current['id'], current['epoch'])).fetchone()
