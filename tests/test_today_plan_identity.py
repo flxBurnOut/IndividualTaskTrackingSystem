@@ -7,10 +7,7 @@ from management.core import Core
 DAY = '2038-05-01'
 
 
-def command(core, name, payload):
-    state = core.query('state')
-    return core.command(name, payload, request_id=str(uuid.uuid4()),
-                        epoch=state['epoch'], expected_revision=state['revision'])['result']
+from business_test_support import command_result as command
 
 
 def test_today_exposes_null_identity_when_no_current_plan(tmp_path):

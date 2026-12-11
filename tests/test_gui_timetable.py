@@ -9,11 +9,11 @@ from PySide6.QtWidgets import QApplication
 from shiboken6 import isValid
 from management.gui_timetable import (TimetableDialog, TimetableManageDialog, TimetableRowDialog,
                                       WeekGrid, interval_lanes, monday, parse_weeks)
-from test_ux_workflows_v2 import ControlledBridge, QueuedCoreBridge, cmd, wait
+from gui_test_support import ControlledBridge, QueuedCoreBridge, wait
+from test_ux_workflows import cmd
 
 
-@pytest.fixture(scope='session')
-def app(): return QApplication.instance() or QApplication([])
+from gui_test_support import app
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ from management import session_coordinator as coordinator
 from management.ai import AIError
 from management.schemas import BusinessError
 from management.storage import encode
-from test_conversation_progress_v12 import claimed, command
+from test_conversation_progress import claimed, command
 from test_native_desktop import setup, THREAD, TURN, Reader
 
 

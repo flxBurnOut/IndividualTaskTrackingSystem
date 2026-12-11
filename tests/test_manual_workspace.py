@@ -9,12 +9,11 @@ from management.core import Core
 from management.gui_forms import EntityForm
 from management.gui_workspace import WorkspacePage, TaskDependenciesDialog
 from management.schemas import TYPES
-from test_ux_workflows_v2 import ControlledBridge, QueuedCoreBridge, cmd, wait
+from gui_test_support import ControlledBridge, QueuedCoreBridge, wait
+from test_ux_workflows import cmd
 
 
-@pytest.fixture(scope='session')
-def app():
-    return QApplication.instance() or QApplication([])
+from gui_test_support import app
 
 
 def create(core, kind, title, **fields):

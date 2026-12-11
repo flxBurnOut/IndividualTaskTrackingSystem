@@ -12,7 +12,7 @@ from management import codex_project
 from management.ai import AIError
 from management.core import Core
 from management.gui_workflows import SettingsDialog
-from test_appearance_v5 import dispose_settings
+from test_appearance import dispose_settings
 from management.schemas import BusinessError
 
 
@@ -21,9 +21,7 @@ SHARED_CONFIG = {**CONFIG, 'execution_mode': 'desktop_shared'}
 PROJECT = {'status': 'ready', 'name': 'Codex事务助手', 'workspace': 'C:/synthetic/Codex事务助手', 'project_path': 'C:/synthetic/Codex事务助手', 'project_id': 'synthetic-project', 'mcp_verified': True, 'instructions_verified': True, 'created': True}
 
 
-def command(core, name, payload, *, request_id=None, state=None):
-    state = state or core.query('state')
-    return core.command(name, payload, request_id=request_id or str(uuid.uuid4()), epoch=state['epoch'], expected_revision=state['revision'])
+from business_test_support import command_receipt as command
 
 
 @pytest.fixture
@@ -217,9 +215,7 @@ class Bridge:
         self.commands.append({'name': name, 'payload': copy.deepcopy(payload), 'callback': callback, 'error': error})
 
 
-@pytest.fixture(scope='session')
-def app():
-    return QApplication.instance() or QApplication([])
+from gui_test_support import app
 
 
 @pytest.fixture

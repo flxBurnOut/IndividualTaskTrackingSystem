@@ -11,12 +11,11 @@ from management.gui_plan_drafts import PlanDrafts, DraftConflict
 from management.gui_workflows import PlanDialog
 from management.gui_today import TodayPage
 from visual_style_fixture import set_visual_style, visual_style
-from test_ux_workflows_v2 import ControlledBridge, QueuedCoreBridge, wait, cmd
+from gui_test_support import ControlledBridge, QueuedCoreBridge, wait
+from test_ux_workflows import cmd
 
 
-@pytest.fixture(scope='session')
-def app():
-    return QApplication.instance() or QApplication([])
+from gui_test_support import app
 
 
 def ready(bridge):

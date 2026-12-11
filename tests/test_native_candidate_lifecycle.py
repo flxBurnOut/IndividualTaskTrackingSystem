@@ -15,7 +15,7 @@ from management.core import Core
 from management.mcp_server import create_server
 from management.schemas import BusinessError
 from management.storage import encode
-from test_conversation_progress_v12 import claimed, command
+from test_conversation_progress import claimed, command
 
 
 THREAD = '00000000-0000-4000-8000-000000000041'

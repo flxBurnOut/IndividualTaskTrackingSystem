@@ -11,7 +11,7 @@ import pytest
 from management import desktop_native_turns as native
 from management.core import Core
 from management.storage import encode
-from test_conversation_progress_v12 import claimed, command
+from test_conversation_progress import claimed, command
 
 
 THREAD, TURN, OTHER = [str(uuid.uuid4()) for _ in range(3)]

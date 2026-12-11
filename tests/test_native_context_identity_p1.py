@@ -9,7 +9,7 @@ from management.core import Core
 from management import context_service as context, conversation_progress as progress
 from management import native_desktop, session_coordinator as coordinator
 from management.schemas import BusinessError
-from test_conversation_progress_v12 import claimed, command
+from test_conversation_progress import claimed, command
 
 
 THREAD = '00000000-0000-4000-8000-000000000051'

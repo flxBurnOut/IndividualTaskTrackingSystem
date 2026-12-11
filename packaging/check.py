@@ -55,10 +55,10 @@ def commands(profile, paths, run, from_version='1.0.2'):
     if profile == 'focused':
         return [pytest_command('pytest', paths)]
     if profile == 'full':
-        return [pytest_command('pytest', ['--ignore=tests/test_gui_shell_v2.py']),
-                pytest_command('gui', ['tests/test_gui_shell_v2.py'])]
+        return [pytest_command('pytest', ['--ignore=tests/test_gui_shell.py']),
+                pytest_command('gui', ['tests/test_gui_shell.py'])]
     if profile == 'gui':
-        return [pytest_command('gui', ['tests/test_gui_shell_v2.py'])]
+        return [pytest_command('gui', ['tests/test_gui_shell.py'])]
     if profile == 'installer':
         return [pytest_command('installer', ['tests/test_installer_payload.py', 'tests/test_installer_upgrade.py'])]
     script = {'package': 'smoke.py', 'upgrade': 'upgrade_smoke.py', 'tray': 'tray_smoke.py'}[profile]

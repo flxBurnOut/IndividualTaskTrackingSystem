@@ -426,8 +426,8 @@ def test_larger_business_page_preserves_exact_view_and_reduces_round_trips(busin
 
 def test_batch_material_tool_transmits_native_images_and_keeps_summary(business,tmp_path):
     from PIL import Image
-    from test_context_materials_v14 import source
-    from test_context_service_v14 import open_context
+    from test_context_materials import source
+    from test_context_service import open_context
     core,client=business;ids=[]
     for i in range(2):
         path=tmp_path/f'visual-{i}.png';Image.new('RGB',(40,40),(i*100,40,50)).save(path)

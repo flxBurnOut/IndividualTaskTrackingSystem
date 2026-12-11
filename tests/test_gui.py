@@ -449,7 +449,7 @@ def test_jobs_window_keeps_explanation_and_actions_readable_in_narrow_window(app
     from management.gui_workflows import JobsDialog
     from management.gui_theme import apply_appearance, current_appearance
     from visual_style_fixture import set_visual_style, visual_style
-    from test_ux_workflows_v2 import ControlledBridge
+    from gui_test_support import ControlledBridge
     from PySide6.QtWidgets import QPushButton
     previous, profile = current_appearance(), visual_style()
     bridge = ControlledBridge(); dialog = None

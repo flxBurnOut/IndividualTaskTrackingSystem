@@ -10,7 +10,7 @@ from management import native_desktop as native
 from management import session_coordinator
 from management.core import Core
 from management.ai import AIError
-from test_conversation_progress_v12 import claimed, command
+from test_conversation_progress import claimed, command
 
 THREAD = '00000000-0000-4000-8000-000000000010'
 TURN = '00000000-0000-4000-8000-000000000020'

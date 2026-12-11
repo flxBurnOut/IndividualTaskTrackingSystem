@@ -14,18 +14,11 @@ from management.core import Core
 from management.gui_task_batch import TaskBatchDialog, parse_task_rows, can_split_task
 from management.gui_tasks import TasksPage
 from management.gui_workspace import TaskDetailDialog
-from test_ux_workflows_v2 import ControlledBridge, QueuedCoreBridge, cmd, wait
+from gui_test_support import ControlledBridge, QueuedCoreBridge, wait
+from test_ux_workflows import cmd
 
 
-@pytest.fixture(scope='session')
-def app():
-    application=QApplication.instance() or QApplication([])
-    # Windows' offscreen plugin needs explicit real glyph loading for useful QA.
-    if application.platformName()=='offscreen' and os.name=='nt':
-        for name in ('msyh.ttc','msyhbd.ttc'):
-            path=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'/name
-            if path.is_file():QFontDatabase.addApplicationFont(str(path))
-    return application
+from gui_test_support import app_with_fonts as app
 
 
 def dispose(app, dialog):

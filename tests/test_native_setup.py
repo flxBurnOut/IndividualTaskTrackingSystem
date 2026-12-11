@@ -14,10 +14,7 @@ AI = {'enabled': True, 'execution_mode': 'desktop_shared', 'executable': '',
       'model': 'user-chosen-model', 'timeout_seconds': 180}
 
 
-def command(core, name, payload, *, request_id=None, state=None):
-    state = state or core.query('state')
-    return core.command(name, payload, request_id=request_id or str(uuid.uuid4()),
-                        epoch=state['epoch'], expected_revision=state['revision'])
+from business_test_support import command_receipt as command
 
 
 class Gateway:
