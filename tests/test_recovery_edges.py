@@ -109,6 +109,70 @@ def test_ready_io_survives_restart_and_retry_does_not_repeat_files(tmp_path, mon
     assert command(reopened, name, payload, state=state, request_id=rid)['replayed']
 
 
+def test_export_failure_resumes_at_original_target_and_leaves_no_job_copy(tmp_path, monkeypatch):
+    core = Core(tmp_path / 'data')
+    payload = file_request(core, tmp_path, 'export_asset')
+    jobs = set((core.root/'jobs').iterdir())
+    destination = Path(payload['target_dir'])
+    state = core.query('state')
+    rid = str(uuid.uuid4())
+    copy = core.resources._copy_verified
+    def interrupted(source, dest, digest, size):
+        dest.write_bytes(b'incomplete')
+        raise OSError('synthetic interruption')
+    monkeypatch.setattr(core.resources, '_copy_verified', interrupted)
+    with pytest.raises(ResourceError):
+        command(core,'export_asset',payload,state=state,request_id=rid)
+    assert not destination.exists()
+    monkeypatch.setattr(core.resources, '_copy_verified', copy)
+    result = command(core,'export_asset',payload,state=state,request_id=rid)
+    assert result['result']['path'] == str(destination)
+    assert (destination/'evidence.txt').read_bytes() == (tmp_path/'evidence.txt').read_bytes()
+    assert not list(tmp_path.glob('.pm-export-*'))
+    assert set((core.root/'jobs').iterdir()) == jobs
+    with pytest.raises(ResourceError,match='已经存在'):
+        command(core,'export_asset',payload)
+    assert command(core,'export_asset',payload,state=state,request_id=rid)['replayed']
+
+
+def test_same_export_recovers_after_published_directory_but_lost_receipt(tmp_path, monkeypatch):
+    from management import atomic_export
+    core = Core(tmp_path/'data')
+    payload = file_request(core,tmp_path,'export_asset')
+    rid = str(uuid.uuid4())
+    rename = atomic_export._publish
+    def lost_reply(source, destination):
+        rename(source, destination)
+        raise RuntimeError('synthetic lost publish receipt')
+    monkeypatch.setattr(atomic_export, '_publish', lost_reply)
+    with pytest.raises(RuntimeError, match='lost publish'):
+        command(core,'export_asset',payload,request_id=rid)
+    out = Path(payload['target_dir'])
+    assert (out/'evidence.txt').is_file()
+    monkeypatch.setattr(atomic_export,'_publish',lambda *a:pytest.fail('repeated publish'))
+    assert command(core,'export_asset',payload,request_id=rid)['result']['path'] == str(out)
+    assert not list(tmp_path.glob('.pm-export-*'))
+
+
+def test_abandon_incomplete_export_preserves_unrecognized_files(tmp_path, monkeypatch):
+    core = Core(tmp_path/'data')
+    payload = file_request(core,tmp_path,'export_asset')
+    def interrupted(*args):
+        raise OSError('copy interrupted')
+    monkeypatch.setattr(core.resources,'_copy_verified',interrupted)
+    with pytest.raises(ResourceError):
+        command(core,'export_asset',payload)
+    stage, = tmp_path.glob('.pm-export-*')
+    extra = stage/'files'/'keep.txt'
+    extra.write_bytes(b'user-owned')
+    with pytest.raises(ResourceError):
+        command(core,'abandon_export',dict(payload,confirm=True))
+    assert extra.read_bytes() == b'user-owned'
+    extra.unlink()
+    assert command(core,'abandon_export',dict(payload,confirm=True))['result']['abandoned']
+    assert not stage.exists() and not Path(payload['target_dir']).exists()
+
+
 def test_restore_same_request_replays_without_replacing_restored_files(tmp_path, monkeypatch):
     core = Core(tmp_path / 'data')
     original = create(core, title='Before backup')

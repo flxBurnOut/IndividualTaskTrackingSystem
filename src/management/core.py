@@ -25,7 +25,7 @@ COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split
             "create_checkin", "respond_checkin", "save_review", "settings", "configure_codex", "connect_codex", "install_module", "disable_module",
             "create_job", "cancel_job", "resume_context_operation", "apply_proposal", "promote_checklist", "run_workflow", "undo",
             "import_asset", "refile_source", "create_notebook_from_pdf", "create_bundle", "create_artifact_job", "backup", "prune_backup", "restore_backup", "export_asset", "adopt_artifact"]
-COMMANDS += ['resolve_original','storage_file','clear_material_cache','clean_residual','rehearse_backup']
+COMMANDS += ['abandon_export', 'resolve_original','storage_file','clear_material_cache','clean_residual','rehearse_backup']
 
 
 def date_value(value, label="日期"):
@@ -430,6 +430,9 @@ class Core:
         if name in {'clear_material_cache','clean_residual'}:
             with self.file_activity.hold('*',write=True), self.library_lock:
                 return self._command(name,payload,request_id=request_id,epoch=epoch,expected_revision=expected_revision)
+        if name == 'abandon_export':
+            with self.library_lock:
+                return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
         if name in {'refile_source', 'backup', 'export_asset', 'resolve_original','storage_file'}:
             from .original_storage import command_access
             with self.store.connect() as c:
@@ -445,6 +448,13 @@ class Core:
         return self._command(name, payload, request_id=request_id, epoch=epoch, expected_revision=expected_revision)
 
     def _file_receipt(self, name, receipt):
+        if name == 'export_asset':
+            with self.store.connect() as c:
+                row = c.execute('SELECT payload FROM io_operations WHERE request_id=? AND status=?',
+                                (receipt['request_id'], 'committed')).fetchone()
+            if row:
+                from .atomic_export import finish
+                finish(self.resources, json.loads(row[0]), receipt['epoch'])
         if name in {'storage_file','clear_material_cache'}:
             from . import storage_cleanup as sc
             result=(sc.finish if name=='storage_file' else sc.finish_cache)(self,receipt['request_id'])
@@ -471,7 +481,7 @@ class Core:
             raise BusinessError("request_limit", "请求过大，请将大内容存为资料附件。")
         fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
 
-        io_command = name in {"register_original","resolve_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset",
+        io_command = name in {"abandon_export","register_original","resolve_original","add_source", "import_asset", "refile_source", "backup", "prune_backup", "restore_backup", "export_asset",
                               "storage_file","clear_material_cache","clean_residual","rehearse_backup"}
 
         def check(c, *, check_revision=True):
@@ -497,8 +507,8 @@ class Core:
         prepared = None
         with self.store.lock, self.store.connect() as c:
             operation = c.execute('SELECT * FROM io_operations WHERE request_id=?', (request_id,)).fetchone() if io_command else None
-            resumable_refile = bool(name == 'refile_source' and operation and operation['status'] in {'preparing', 'needs_reconciliation'})
-            previous = check(c, check_revision=not (operation and operation['status'] == 'ready') and not resumable_refile)
+            resumable_file = bool(name in {'refile_source', 'export_asset'} and operation and operation['status'] in {'preparing', 'needs_reconciliation'})
+            previous = check(c, check_revision=not (operation and operation['status'] == 'ready') and not resumable_file)
             if previous:
                 return self._file_receipt(name, previous)
             if operation:
@@ -506,7 +516,7 @@ class Core:
                     raise BusinessError('idempotency_conflict', '同一请求编号用于不同文件操作。')
                 if operation['status'] == 'ready':
                     prepared = json.loads(operation['result'])
-                elif not resumable_refile:
+                elif not resumable_file:
                     raise BusinessError('operation_pending', '此文件操作已有执行记录，请先查询回执和操作状态；不会自动重复处理。', {'request_id': request_id, 'status': operation['status']})
             elif io_command:
                 stamp = now()
@@ -688,25 +698,14 @@ class Core:
             if marker.exists():
                 marker.rename(target / 'restore_reconciled.json')
             return {"target_dir": str(target), "report": result, "message": "已恢复到新的数据空间；从启动器选择该目录后使用。"}
-        if name == "export_asset":
+        if name in {"export_asset", "abandon_export"}:
             with self.store.connect() as c:
                 e = self.store.get(c, p["id"])
+                epoch = self.store.meta(c, 'epoch')
             if e["type"] not in {"asset", "artifact", "bundle"}:
                 raise BusinessError("validation", "此记录不是可导出的资料。")
-            entries = e["data"].get("entries") or [{"path": e["data"].get("original_name", e["title"]), "sha256": e["data"]["sha256"]}]
-            # Materialize into a fresh managed workspace before exporting.
-            bundle = self.resources.materialize_bundle(entries)
-            output = Path(p["target_dir"]).resolve()
-            if output.exists():
-                raise BusinessError("exists", "导出目录已存在，请指定新的目录，避免覆盖文件。")
-            src = Path(bundle["path"] if isinstance(bundle, dict) else bundle)
-            output.mkdir(parents=True, exist_ok=False)
-            for entry in entries:
-                member = Path(entry['path'])
-                destination = output / member
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src / member, destination)
-            return {"path": str(output)}
+            from .atomic_export import run
+            return run(self.resources, p, e, epoch, abandon=name == 'abandon_export')
         return None
 
     def _dispatch(self, c, name, p, rid, prepared=None):
@@ -1125,7 +1124,7 @@ class Core:
                     raise BusinessError("validation", "包成员必须是已有资料版本。")
                 entries.append({"path": path, "asset_id": e["id"], "sha256": e["data"]["sha256"], "size": e["data"]["size"]})
             return {"entity": self._create(c, {"type": "bundle", "title": p["title"], "data": {"entries": entries}}, rid)}
-        if name in {"backup", "prune_backup", "restore_backup", "export_asset"}:
+        if name in {"backup", "prune_backup", "restore_backup", "export_asset", "abandon_export"}:
             self.store.change(c, rid, name)
             return prepared
         if name == "adopt_artifact":
