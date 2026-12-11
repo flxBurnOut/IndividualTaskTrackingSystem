@@ -26,8 +26,10 @@ def test_shortcut_refresh_follows_selected_release_and_never_guesses(tmp_path):
     script.parent.mkdir()
     shutil.copyfile(Path(__file__).resolve().parents[1] / 'tools' / script.name, script)
 
-    def preview():
-        return subprocess.run(['cscript.exe', '//Nologo', '//U', str(script), '/preview'],
+    launcher = root / '启动个人事务管理.vbs'
+    shutil.copyfile(Path(__file__).resolve().parents[1] / launcher.name, launcher)
+    def preview(script=script, *switches):
+        return subprocess.run(['cscript.exe', '//Nologo', '//U', str(script), '/preview', *switches],
                               capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
 
     apps = []
@@ -38,15 +40,25 @@ def test_shortcut_refresh_follows_selected_release_and_never_guesses(tmp_path):
         exe.with_name('PersonalManagementService.exe').touch()
         apps.append(exe)
     pointer = root / 'release' / 'active-runtime.txt'
-    assert preview().returncode == 2
+    missing = preview(script, '/launch')
+    assert missing.returncode == 2 and '已启用版本' in missing.stderr.decode('utf-16-le')
+    assert preview(launcher).returncode == 2
     for exe in apps[1:]:
         activate(root, exe)
         before = pointer.read_bytes()
         result = preview()
         assert result.returncode == 0
         assert result.stdout.decode('utf-16-le').strip() == f'"{exe}" --install-shortcuts --data-dir "{data}"'
+        command = preview(script, '/launch')
+        assert command.returncode == 0 and command.stdout.decode('utf-16-le').strip() == f'"{exe}" --data-dir "{data}"'
+        assert preview(launcher).returncode == 0
         assert pointer.read_bytes() == before
+    service = apps[-1].with_name('PersonalManagementService.exe')
+    service.unlink()
+    assert '后台程序缺失' in preview(script, '/launch').stderr.decode('utf-16-le')
+    service.touch()
     database.unlink()
+    assert '原数据库' in preview(script, '/launch').stderr.decode('utf-16-le')
     assert preview().returncode == 2
     database.touch()
     pointer.write_text(r'..\other\PersonalManagement.exe', encoding='ascii')

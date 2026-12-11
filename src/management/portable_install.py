@@ -12,13 +12,12 @@ def selected(root):
     root=Path(root).resolve()
     release=root/'release'
     pointer=release/POINTER
-    if pointer.is_file():
-        value=pointer.read_text('ascii').strip().replace('\\','/')
-    else:
-        launcher=(root/'启动个人事务管理.vbs').read_text('utf-8-sig')
-        matches=re.findall(r'\\release\\([^"\r\n]+?PersonalManagement\.exe)"',launcher,re.I)
-        if len(matches)!=1:raise ValueError('无法识别已选择的正式程序。')
-        value=matches[0].replace('\\','/')
+    if not pointer.is_file():
+        raise ValueError('找不到已启用版本的记录。请在所选正式发行目录打开「创建快捷方式.vbs」，并选择原数据目录。')
+    try:
+        value = pointer.read_text('ascii').strip().replace(chr(92), '/')
+    except (UnicodeError, OSError) as exc:
+        raise ValueError('无法读取正式版本记录。请在已核对的发行目录重新创建快捷方式。') from exc
     if not RELATIVE.fullmatch(value):raise ValueError('正式程序记录不是有效的发行路径。')
     executable=(release/value).resolve()
     if not executable.is_relative_to(release.resolve()) or not executable.is_file() or not executable.with_name('PersonalManagementService.exe').is_file():
