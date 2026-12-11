@@ -220,19 +220,8 @@ def _settings(settings: dict) -> dict:
 
 
 def find_codex(executable: str | None = None) -> str | None:
-    """Find a program, never a command string to be executed by a shell."""
-    if executable:
-        candidate = Path(executable).expanduser()
-        if candidate.is_file() and candidate.suffix.lower() in {".exe", ""}:
-            return str(candidate.resolve())
-        found = shutil.which(executable)
-        return found if found and Path(found).suffix.lower() in {".exe", ""} else None
-    found = shutil.which("codex")
-    if found and Path(found).suffix.lower() in {".exe", ""}:
-        return found
-    local = Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "bin"
-    candidates = sorted(local.glob("*/codex.exe"), key=lambda p: p.stat().st_mtime, reverse=True)
-    return str(candidates[0]) if candidates else None
+    from .codex_installation import find_cli
+    return find_cli(executable)
 
 
 def _isolation_overrides(cwd: str | Path | None = None) -> dict[str, Any]:
@@ -246,7 +235,7 @@ def _isolation_overrides(cwd: str | Path | None = None) -> dict[str, Any]:
     overrides: dict[str, Any] = {
         "features.shell_tool": False, "features.unified_exec": False,
         "features.apply_patch_freeform": False, "features.js_repl": False,
-        "features.apps": False, "features.multi_agent": False,
+        "features.apps": False, "features.multi_agent": False, "features.hooks": False,
         "features.skill_mcp_dependency_install": False,
         "web_search": "disabled", "project_doc_max_bytes": 0,
         "memories.generate_memories": False, "memories.use_memories": False,
@@ -275,11 +264,14 @@ def _isolation_overrides(cwd: str | Path | None = None) -> dict[str, Any]:
             total_bytes += len(raw)
             if len(raw) > 2_097_152 or total_bytes > 8_388_608:
                 raise AIError("AI_CONFIG_UNSAFE", "Codex 配置过大，无法确认辅助运行隔离。")
-            config = tomllib.loads(raw.decode("utf-8"))
+            config = tomllib.loads(raw.decode("utf-8-sig"))
             profiles = config.get("profiles", {})
             if not isinstance(profiles, dict) or any(not isinstance(v, dict) for v in profiles.values()):
                 raise AIError("AI_CONFIG_UNSAFE", "Codex 配置层格式不正确，无法确认辅助运行隔离。")
             for layer in [config, *profiles.values()]:
+                features = layer.get("features", {})
+                if not isinstance(features, dict) or type(features.get("hooks", False)) is not bool:
+                    raise AIError("AI_CONFIG_UNSAFE", "Codex hooks 配置需要布尔值。")
                 for section in ("mcp_servers", "plugins", "apps"):
                     integrations = layer.get(section, {})
                     if not isinstance(integrations, dict):

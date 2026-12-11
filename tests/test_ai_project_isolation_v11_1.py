@@ -73,6 +73,17 @@ def test_malformed_project_configuration_refuses_to_start(tmp_path, isolated_hom
     assert failure.value.code == 'AI_CONFIG_UNSAFE'
 
 
+def test_bom_and_hook_flags_are_checked_in_every_profile(tmp_path, isolated_home):
+    workspace = tmp_path / 'project'
+    path = write_config(workspace / '.codex', '# fixture')
+    path.write_text('[profiles.demo.features]\nhooks=true\n', encoding='utf-8-sig')
+    assert ai._isolation_overrides(workspace)['features.hooks'] is False
+    path.write_text('[profiles.demo.features]\nhooks="enabled"\n', encoding='utf-8-sig')
+    with pytest.raises(ai.AIError) as failure:
+        ai._isolation_overrides(workspace)
+    assert failure.value.code == 'AI_CONFIG_UNSAFE'
+
+
 def test_oversized_project_configuration_is_bounded(tmp_path, isolated_home):
     write_config(tmp_path / 'project' / '.codex', '#' + 'x' * 2_097_152)
     with pytest.raises(ai.AIError) as failure:

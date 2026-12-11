@@ -49,20 +49,16 @@ class DesktopSeedError(RuntimeError):
             self.details['provider_thread_id'] = thread_id
 
 
-def resolve_codex_cli(installation=None) -> str:
-    """Use the current user's registered package, never an old cache by mtime."""
-    installation = installation or codex_installation.discover_codex()
-    try:
-        root = Path(installation.install_location).resolve(strict=True)
-        desktop = Path(installation.executable).resolve(strict=True)
-        candidate = (desktop.parent / 'resources' / 'codex.exe').resolve(strict=True)
-        if (not desktop.is_relative_to(root) or not candidate.is_relative_to(root)
-                or not candidate.is_file()):
-            raise ValueError()
-    except (OSError, ValueError, TypeError) as exc:
-        raise DesktopSeedError('seed_cli_unavailable',
-            '当前注册的 Codex 安装中没有可确认的处理程序，请检查该安装。') from exc
-    return str(candidate)
+def resolve_codex_cli(installation=None, executable=None) -> str:
+    found = codex_installation.find_cli(executable, installation)
+    if not found:
+        raise DesktopSeedError("seed_cli_unavailable", "未找到可用的 Codex 程序，请核对设置中的路径或本机安装。")
+    return found
+
+
+def configured_cli_options(config):
+    value = config.get("executable")
+    return {"executable": resolve_codex_cli(executable=value)} if value else {}
 
 
 def _valid_id(value: Any) -> bool:

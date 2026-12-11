@@ -195,9 +195,14 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
     """One user action, one durable dispatch; disconnection only changes observation."""
     from .desktop_seed import create_empty_thread, PlainAppServer
     from .codex_project import project_binding, ensure_project, require_ready_project
-    seed, reader_factory = seed or create_empty_thread, reader_factory or PlainAppServer
     wait = wait or (lambda seconds: stop.wait(seconds))
     config = _settings(settings)
+    from functools import partial
+    from .desktop_seed import configured_cli_options
+    cli_options = configured_cli_options(config)
+    seed = seed or partial(create_empty_thread, **cli_options)
+    reader_factory = reader_factory or partial(PlainAppServer, **cli_options)
+    queue_factory = queue_factory or partial(desktop_queue.QueueSession, **cli_options)
     if not isinstance(value.get('prompt'), str) or not value['prompt'].strip():
         raise AIError('AI_INPUT_INVALID', '请输入要处理的内容。')
     if not set(value.get('allowed_commands', [])).issubset(CANDIDATE_COMMANDS):
@@ -274,7 +279,7 @@ def generate(core, job, value, settings, cancel, stop, progress, *,
     progress({'phase': 'thread_ready', 'provider_thread_id': thread,
               'provider_contract': CONTRACT, 'recovery': 'resumed' if previous else 'new'})
     if delivery == desktop_queue.TRANSPORT:
-        with (queue_factory or desktop_queue.QueueSession)(workspace, thread, timeout=8) as queue:
+        with queue_factory(workspace, thread, timeout=8) as queue:
             return _run_bound(core, job, value, thread, workspace, config, gateway, queue,
                               reader_factory, cancel, stop, progress, clock, wait)
     gateway.owner(thread, open_if_missing=True)

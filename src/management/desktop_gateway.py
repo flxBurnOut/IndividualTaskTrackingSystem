@@ -72,6 +72,7 @@ class DesktopGateway:
         value = self.core.query('settings')
         settings = value.get('settings', value)
         ai = settings.get('ai', {})
+        self._executable = ai.get("executable")
         enabled = bool(ai.get('enabled')) and ai.get('execution_mode', 'background') == 'desktop_shared'
         with self._condition:
             self._enabled = enabled and not self._closing
@@ -168,7 +169,7 @@ class DesktopGateway:
         from .codex_project import project_binding
         workspace = (Path(self.core.root) / 'Codex事务助手').resolve()
         binding = project_binding(workspace) if base['project_ready'] else None
-        key = (installation, str(workspace), (binding or {}).get('project_id'))
+        key = (installation, str(workspace), (binding or {}).get('project_id'), self._executable)
         with self._probe_lock:
             cache = self._queue_cache
             if not force and cache and cache[0] == key and time.monotonic() < cache[1]:
@@ -176,7 +177,8 @@ class DesktopGateway:
             result = {'transport': desktop_queue.TRANSPORT, 'desktop_version': installation.version,
                       'desktop_ready': False, 'queue_ready': False, 'ready': False}
             try:
-                desktop_queue.probe(installation, workspace, binding)
+                options = {"executable": self._executable} if self._executable else {}
+                desktop_queue.probe(installation, workspace, binding, **options)
                 result.update(state='ready', queue_ready=True, ready=True, code='',
                     message='Codex 会话队列已就绪。消息会送到原对话，打开后由 Codex 处理。')
             except Exception as exc:
@@ -203,7 +205,7 @@ class DesktopGateway:
         if not enabled or self._closing:
             return {**base, 'state': 'disabled', 'ready': False, 'message': 'Codex 桌面连接未启用。', 'code': ''}
         cache = self._queue_cache
-        if not force and cache and time.monotonic() < cache[1] and base['project_ready'] == bool(cache[0][2]):
+        if not force and cache and time.monotonic() < cache[1] and base['project_ready'] == bool(cache[0][2]) and self._executable == cache[0][3]:
             return {**base, **cache[2]}
         client = None
         try:

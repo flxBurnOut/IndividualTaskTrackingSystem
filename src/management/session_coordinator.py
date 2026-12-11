@@ -572,8 +572,9 @@ def check_native_turns(core, rpc_factory=None):
 
 
 def _provider(core):
-    from .desktop_seed import PlainAppServer
-    rpc=PlainAppServer(core.root/'Codex事务助手',timeout=12)
+    from .desktop_seed import PlainAppServer, configured_cli_options
+    options = configured_cli_options(core.query('settings')['settings']['ai'])
+    rpc=PlainAppServer(core.root/'Codex事务助手',timeout=12, **options)
     try:
         rpc.__enter__()
         return rpc

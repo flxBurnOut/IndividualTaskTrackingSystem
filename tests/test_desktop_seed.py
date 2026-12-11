@@ -337,6 +337,8 @@ def test_real_launch_argv_is_plain_app_server_without_legacy_isolation_flags(run
 
 
 def test_cli_resolution_uses_current_registration_not_leftover_version_mtime(tmp_path, monkeypatch):
+    monkeypatch.setenv('PATH', '')
+    monkeypatch.delenv('LOCALAPPDATA', raising=False)
     old = tmp_path / 'OpenAI.Codex_old' / 'app' / 'resources'
     current = tmp_path / 'OpenAI.Codex_current' / 'app' / 'resources'
     old.mkdir(parents=True)
@@ -353,6 +355,30 @@ def test_cli_resolution_uses_current_registration_not_leftover_version_mtime(tmp
     with pytest.raises(seed.DesktopSeedError) as error:
         seed.resolve_codex_cli()
     assert error.value.code == 'seed_cli_unavailable'
+
+
+def test_all_modes_use_one_cli_order_and_skip_empty_localappdata(tmp_path, monkeypatch):
+    from management import ai, codex_installation as discovery
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('PATH', '')
+    monkeypatch.delenv('LOCALAPPDATA', raising=False)
+    def missing():
+        raise discovery.CodexInstallationError('codex_not_registered', 'synthetic')
+    monkeypatch.setattr(discovery, 'discover_codex', missing)
+    folder = tmp_path / 'OpenAI/Codex/bin/leftover'
+    folder.mkdir(parents=True)
+    (folder / 'codex.exe').touch()
+    monkeypatch.setattr(discovery.shutil, 'which', lambda name: None)
+    assert ai.find_codex() is None
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    assert ai.find_codex() == seed.resolve_codex_cli() == str(folder / 'codex.exe')
+    on_path = tmp_path / 'codex.exe'
+    on_path.touch()
+    monkeypatch.setattr(discovery.shutil, 'which', lambda name: str(on_path))
+    assert ai.find_codex() == seed.resolve_codex_cli() == str(on_path)
+    manual = tmp_path / 'manual.exe'
+    manual.touch()
+    assert ai.find_codex(str(manual)) == seed.configured_cli_options({'executable': str(manual)})['executable'] == str(manual)
 
 
 def test_missing_persistence_callback_never_spawns(runtime):

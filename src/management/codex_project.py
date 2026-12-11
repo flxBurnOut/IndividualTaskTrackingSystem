@@ -254,8 +254,8 @@ def ensure_project(data_dir, ai_config):
     try:
         prepared = prepare_workspace(data_dir)
         workspace = Path(prepared['workspace']).resolve()
-        from .desktop_seed import PlainAppServer
-        rpc = PlainAppServer(workspace, timeout=25)
+        from .desktop_seed import PlainAppServer, configured_cli_options
+        rpc = PlainAppServer(workspace, timeout=25, **configured_cli_options(ai_config))
         rpc.__enter__()
         _activate_project_config(rpc, workspace)
         _verify_project_instructions(rpc, workspace)

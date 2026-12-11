@@ -110,7 +110,9 @@ def check_native_turns(core, jobs):
                     continue
                 _, _, op = bound
                 if reader is None:
-                    reader = PlainAppServer(core.root / 'Codex事务助手', timeout=3)
+                    from .desktop_seed import configured_cli_options
+                    options = configured_cli_options(core.query('settings')['settings']['ai'])
+                    reader = PlainAppServer(core.root / 'Codex事务助手', timeout=3, **options)
                     reader.__enter__()
                 receipt = _read_exact(reader, op['provider_thread_id'], op['provider_turn_id'], deadline)
                 if receipt is None or not terminal_receipt(receipt):

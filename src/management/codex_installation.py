@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import subprocess
 import uuid
 
@@ -147,6 +148,54 @@ def discover_codex() -> CodexInstallation:
     if len(rows) != 1:
         raise CodexInstallationError('codex_registration_ambiguous', '当前用户有多个 Codex 注册包，无法确认正常启动入口。')
     return _validate_registration(rows[0])
+
+
+def find_cli(executable=None, installation=None):
+    """Resolve one CLI for the desktop, background runner and model catalogue."""
+    def program(value):
+        try:
+            if not value:
+                return None
+            path = Path(value).expanduser().resolve(strict=True)
+            if path.is_file() and path.suffix.lower() in {'.exe', ''}:
+                return str(path)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return None
+
+    if executable:
+        return program(executable) or program(shutil.which(executable))
+    try:
+        registration = installation or discover_codex()
+        root = Path(registration.install_location).resolve(strict=True)
+        desktop = Path(registration.executable).resolve(strict=True)
+        packaged = (desktop.parent / 'resources' / 'codex.exe').resolve()
+        if desktop.is_relative_to(root) and packaged.is_relative_to(root):
+            found = program(packaged)
+            if found:
+                return found
+    except (CodexInstallationError, OSError, ValueError, TypeError, RuntimeError):
+        pass
+    found = program(shutil.which('codex'))
+    if found:
+        return found
+    local = os.environ.get('LOCALAPPDATA')
+    if not local or not Path(local).is_absolute():
+        return None
+    try:
+        candidates = []
+        for path in (Path(local) / 'OpenAI' / 'Codex' / 'bin').glob('*/codex.exe'):
+            try:
+                candidates.append((path.stat().st_mtime_ns, str(path)))
+            except OSError:
+                continue
+        for _, value in sorted(candidates, reverse=True):
+            found = program(value)
+            if found:
+                return found
+    except OSError:
+        pass
+    return None
 
 
 class _GUID(ctypes.Structure):

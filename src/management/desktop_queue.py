@@ -14,7 +14,7 @@ import tempfile
 import threading
 import uuid
 
-from .desktop_seed import PlainAppServer, DesktopSeedError, resolve_codex_cli
+from .desktop_seed import PlainAppServer, DesktopSeedError, resolve_codex_cli, configured_cli_options
 
 
 TRANSPORT = 'app_server_queue'
@@ -47,11 +47,11 @@ def _queue_schema(executable, binary_identity):
         return True
 
 
-def probe(installation, workspace, binding):
+def probe(installation, workspace, binding, *, executable=None):
     """Verify the same registered project with a live RPC, without creating a thread."""
     if not binding or not binding.get('project_id'):
         raise DesktopSeedError('codex_project_incomplete', '请点击“连接 Codex”准备事务助手项目。')
-    executable = resolve_codex_cli(installation)
+    executable = resolve_codex_cli(installation, executable) if executable else resolve_codex_cli(installation)
     try:
         stat = os.stat(executable)
         _queue_schema(executable, (stat.st_mtime_ns, stat.st_size))
@@ -179,7 +179,8 @@ def confirm_callback(core, thread, turn, epoch):
         def lookup():
             nonlocal matched
             try:
-                with QueueSession(core.root / 'Codex事务助手', thread, timeout=1, close_timeout=1) as client:
+                options = configured_cli_options(core.query('settings')['settings']['ai'])
+                with QueueSession(core.root / 'Codex事务助手', thread, timeout=1, close_timeout=1, **options) as client:
                     match = client.find_turn(_client_message_id(row))
                     matched = bool(match and match.get('id') == turn)
                     ready.set()
@@ -213,7 +214,8 @@ def prepare_cancel(core, job_id):
     thread = row['provider_thread_id'] or row['bound_thread']
     if thread and not row['provider_turn_id']:
         try:
-            with QueueSession(core.root / 'Codex事务助手', thread, timeout=5) as client:
+            options = configured_cli_options(core.query('settings')['settings']['ai'])
+            with QueueSession(core.root / 'Codex事务助手', thread, timeout=5, **options) as client:
                 if client.withdraw(_client_message_id(row)):
                     with core.store.lock, core.store.connect() as c:
                         withdrawn(c, epoch=row['epoch'], operation_id=row['operation_id'], claim_id=row['claim_id'])
