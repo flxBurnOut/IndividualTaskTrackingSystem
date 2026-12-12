@@ -579,3 +579,40 @@ def test_refile_preserves_collision_suffix_filename(tmp_path):
     assert target.read_bytes()==b'Synthetic newer lesson' and not previous.exists()
     assert first_path.read_bytes()==b'Synthetic immutable lesson'
     assert moved['result']['entity']['data']['original_name']==source.name
+
+def test_cleanup_rejects_uncovered_or_corrupt_objects_and_stale_preview(tmp_path):
+    from management.storage_maintenance import rehearse
+    core,_,first,path=owned_original(tmp_path)
+    vault=tmp_path/'vault';vault.mkdir()
+    snap=cmd(core,'backup',{'target_dir':str(vault)})['path']
+    rehearse(core.resources,snap,tmp_path)
+    def operate(e,mode,info=None):
+        info=info or core.query('storage_file_preview',id=e['id'],snapshot=snap)
+        return cmd(core,'storage_file',{'id':e['id'],'version':info['version'],'mode':mode,'confirm':True,
+            'snapshot':snap,'permanent':mode=='purge','preview_token':info['preview_token']})
+    src=tmp_path/'new.mp4';src.write_bytes(b'after backup')
+    new=cmd(core,'import_asset',{'path':str(src)})['entity']
+    managed=Path(core.query('open_resource',id=new['id'])['path'])
+    for mode in ('clear','purge'):
+        with pytest.raises(BusinessError,match='覆盖'):
+            operate(new,mode)
+        assert managed.read_bytes()==src.read_bytes()
+    operate(new,'trash')
+    with pytest.raises(BusinessError,match='覆盖'):
+        operate(new,'purge')
+    operate(new,'restore')
+    assert managed.read_bytes()==src.read_bytes()
+    preview=core.query('storage_file_preview',id=first['id'],snapshot=snap)
+    original=path.read_bytes()
+    path.chmod(0o666);path.write_bytes(b'changed')
+    with pytest.raises(BusinessError,match='修改'):
+        operate(first,'clear',preview)
+    path.write_bytes(original)
+    obj=vault/'objects'/preview['sha256']
+    obj.chmod(0o666);obj.write_bytes(b'x'*len(original))
+    with pytest.raises(BusinessError,match='备份'):
+        operate(first,'purge',preview)
+    obj.unlink()
+    with pytest.raises(BusinessError,match='备份'):
+        operate(first,'clear',preview)
+    assert path.read_bytes()==original and core.query('get',id=first['id'])['entity']==first

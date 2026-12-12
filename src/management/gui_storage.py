@@ -128,6 +128,9 @@ class StorageDialog(QDialog):
         if self.snapshot:args['snapshot']=self.snapshot
         def loaded(info):
             if self.closed:return
+            if mode in ('clear','purge') and not info['backed_up']:
+                self.status.setText('已停止清理。请选择覆盖这份原件且通过恢复演练的完整备份，或先移入回收站。')
+                return
             links='\n'.join(r['title']+' · '+r['type'] for r in info['links'])
             message=(f"{info['relative_path']}\n关联记录 {len(info['links'])} 项，其他内容引用 {info['other_records']} 项。\n"
                      f"已验证备份覆盖此文件：{'是' if info['backed_up'] else '未确认'}。\n"

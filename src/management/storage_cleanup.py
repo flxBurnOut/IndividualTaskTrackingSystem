@@ -115,10 +115,38 @@ def file_info(core,c,p):
     if not same and (not others or alternate) and (actual.is_file() or entity['archived'] and internal.is_file()):
         free=f['size']
     token=hashlib.sha256(encode([entity['id'],entity['version'],f['relative_path'],sha,sorted(r['id'] for r in links),
-                                 others,same,alternate,backed]).encode()).hexdigest()
+                                 others,same,alternate,backed,str(path),f['size'],None if entity['archived'] else actual.is_file()]).encode()).hexdigest()
     return {**f,'version':entity['version'],'title':entity['title'],'archived':entity['archived'],'preview_token':token,
             'links':links,'other_records':others,'shared_path':bool(same),'alternate':alternate,'other_paths':len(alternative),
             'backed_up':backed,'backup_snapshot':str(path) if path else None,'releasable_bytes':free}
+
+
+def verify_removal(info, *, digest=False):
+    """Bind a destructive action to the rehearsed snapshot and its actual object."""
+    if info['mode'] not in ('clear','purge'):
+        return
+    if not info.get('backup_snapshot') or not info.get('backed_up'):
+        raise BusinessError('backup_required','已停止清理。请先选择覆盖这份原件且通过恢复演练的完整备份。')
+    from .backup_v3 import repository, vault
+    from .storage_migration import proof_for
+    snapshot=Path(info['backup_snapshot'])
+    sha,size=info['sha256'],info['size']
+    try:
+        with vault(repository(snapshot)) as base:
+            manifest=proof_for(snapshot)
+            if not any((a['sha256'],a['size'])==(sha,size) for a in manifest['assets']):
+                raise BusinessError('backup_required','所选快照未覆盖这份原件。')
+            obj=_plain_path(base/'objects'/sha,file=True)
+            stat=obj.stat()
+            stamp=[stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns]
+            if digest:
+                if _digest(obj)!=(sha,size):
+                    raise BusinessError('backup_changed','备份内容校验失败，已停止清理。')
+                info['backup_object_stamp']=stamp
+            elif stamp!=info.get('backup_object_stamp'):
+                raise BusinessError('backup_changed','备份对象已变化，请重新核验。')
+    except (OSError, ResourceError) as error:
+        raise BusinessError('backup_changed','无法核验备份对象，已停止清理。') from error
 
 
 def prepare_file(core,p):
@@ -139,14 +167,9 @@ def prepare_file(core,p):
                 raise BusinessError('shared_original_changed','共用此内容的其他路径缺失或已被修改，请先核对其他引用。')
         if mode=='purge' and c.execute('SELECT 1 FROM entities WHERE parent_id=?',(entity['id'],)).fetchone():
             raise BusinessError('has_children','此资料仍有下属记录，请先调整归属。')
-    if mode in ('clear','purge') and not info['backup_snapshot']:
-        selected_backup(core,p,required=True)
     sha,size=info['sha256'],info['size']
-    if mode in ('purge','clear') and info['backed_up']:
-        from .backup_v3 import repository,vault
-        with vault(repository(info['backup_snapshot'])) as base:
-            if _digest(_plain_path(base/'objects'/sha,file=True))!=(sha,size):
-                raise BusinessError('backup_changed','备份中的对应原件无法核验，已停止清理。')
+    info['mode']=mode
+    verify_removal(info,digest=True)
     dest=_archive_path(core.root/library.ROOT_NAME/library.relative(info['relative_path']))
     internal=_plain_path(core.root/'blobs'/sha)
     if mode=='restore':
@@ -192,7 +215,9 @@ def prepare_file(core,p):
 def apply_file(core,c,p,rid,info):
     old=core._versioned(c,p)
     mode=info['mode']
-    if p.get('preview_token') is not None and file_info(core,c,p)['preview_token']!=p['preview_token']:
+    verify_removal(info)
+    expected=p.get('preview_token') or (info['preview_token'] if mode in ('clear','purge') else None)
+    if expected is not None and file_info(core,c,p)['preview_token']!=expected:
         raise BusinessError('storage_changed','文件关联或备份状态已变化，请重新预览。')
     if mode=='restore':
         entity=core._save(c,old,{**old,'archived':False},rid,'restore_local_file')
@@ -229,6 +254,7 @@ def finish(core,rid):
         other=c.execute('SELECT 1 FROM library_files WHERE relative_path=? COLLATE NOCASE',(info['relative_path'],)).fetchone()
         freed=0
         try:
+            verify_removal(info)
             if info['mode']!='restore' and not info['archived'] and not other and file.exists():
                 library._remove_old(file,sha,info['size'])
                 freed+=info['size']
