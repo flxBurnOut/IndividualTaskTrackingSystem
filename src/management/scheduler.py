@@ -55,7 +55,8 @@ class Background:
             try:
                 delay = step()
             except Exception as error:
-                logging.getLogger('management').exception('Background %s step failed', name)
+                from .diagnostic_errors import log_failure
+                log_failure()
                 with self._health_lock:
                     state['consecutive_failures'] += 1
                     state['last_error'] = type(error).__name__

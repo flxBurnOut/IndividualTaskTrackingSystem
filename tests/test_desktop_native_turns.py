@@ -249,3 +249,42 @@ def test_old_transport_job_is_not_accidentally_reconciled_by_new_observer(space)
         c.execute('UPDATE jobs SET input=? WHERE id=?', (encode(value), space.job['id']))
     native.check_native_turns(space.core, [space.job])
     assert space.readers.instances == [] and rows(space)['job']['status'] == 'running'
+
+def test_binding_failures_reach_worker_health_without_leaking_or_replaying(space,monkeypatch,caplog):
+    import threading
+    from management.scheduler import Background
+    stop=threading.Event()
+    background=Background(space.core,stop)
+    background._native_checked=-100
+    before=rows(space)
+    failures=[]
+    def broken_binding(*args):
+        raise ValueError('private-fixture-secret')
+    original=native._binding
+    monkeypatch.setattr(native,'_binding',broken_binding)
+    space.readers.page={'data':[],'nextCursor':None}
+    def observe(delay):
+        failures.append((delay,background.health()['worker']))
+        if len(failures)==3:monkeypatch.setattr(native,'_binding',original)
+        if len(failures)==4:stop.set()
+    monkeypatch.setattr(stop,'wait',observe)
+    background.worker()
+    assert [s['consecutive_failures'] for _,s in failures]==[1,2,3,0]
+    assert [delay for delay,_ in failures[:3]]==[1,2,4]
+    assert failures[2][1]['last_error']=='ValueError' and failures[-1][1]['last_success']
+    assert 'desktop_native_turns.py:' in caplog.text and 'in broken_binding' in caplog.text
+    assert 'private-fixture-secret' not in caplog.text
+    assert rows(space)==before and len(space.readers.calls)==1
+
+
+def test_unexpected_error_after_receipt_rolls_back_and_closes_reader(space,monkeypatch):
+    from management import session_coordinator
+    save_candidate(space,candidate())
+    before=rows(space)
+    def fail(core,c,job,value):
+        c.execute("UPDATE jobs SET status='completed' WHERE id=?",(job['id'],))
+        raise TypeError('synthetic')
+    monkeypatch.setattr(session_coordinator,'complete_candidate',fail)
+    with pytest.raises(TypeError,match='synthetic'):
+        native.check_native_turns(space.core,[space.job])
+    assert rows(space)==before and all(r.closed for r in space.readers.instances)

@@ -10,7 +10,7 @@ import json
 import time
 from .provider_history import canonical_uuid as _uuid, exact_turn, HistoryIncomplete
 
-from .desktop_seed import PlainAppServer
+from .desktop_seed import DesktopSeedError, PlainAppServer
 from .native_desktop import terminal_receipt
 from .storage import encode, now
 
@@ -78,18 +78,21 @@ def check_native_turns(core, jobs):
         for expected in jobs:
             if time.monotonic() >= deadline:
                 break
+            reading_provider = False
             try:
                 with core.store.connect() as c:
                     bound = _binding(core, c, expected)
                 if bound is None:
                     continue
                 _, _, op = bound
+                reading_provider = True
                 if reader is None:
                     from .desktop_seed import configured_cli_options
                     options = configured_cli_options(core.query('settings')['settings']['ai'])
                     reader = PlainAppServer(core.root / 'Codex事务助手', timeout=3, **options)
                     reader.__enter__()
                 receipt = _read_exact(reader, op['provider_thread_id'], op['provider_turn_id'], deadline)
+                reading_provider = False
                 if receipt is None or not terminal_receipt(receipt):
                     continue
                 with core.store.lock, core.store.connect() as c:
@@ -128,9 +131,13 @@ def check_native_turns(core, jobs):
                     except Exception:
                         c.rollback()
                         raise
-            except Exception:
-                # A missing provider, partial rollout, or raced binding is not
-                # evidence of business failure. No model is retried here.
+            except (DesktopSeedError, ConnectionError, TimeoutError):
+                if not reading_provider:
+                    raise
+                # Provider unavailability leaves delivery unconfirmed. Internal
+                # faults must reach the worker's health and backoff loop.
+                from .diagnostic_errors import log_failure
+                log_failure(recovered=True)
                 if reader is not None:
                     try:
                         reader.close()
