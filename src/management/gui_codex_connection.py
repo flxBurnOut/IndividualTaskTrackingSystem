@@ -1,6 +1,7 @@
 """Observe the service-owned Codex connection; activate only on an explicit click."""
 from __future__ import annotations
 
+from datetime import datetime
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .gui_gc import install_gui_gc
@@ -94,7 +95,7 @@ class CodexConnectionController(QObject):
         """Refresh status only; this action never activates an application."""
         if self.required and not self.connecting:
             self.timer.stop()
-            self._probe()
+            self._probe(force=True)
 
     def request_connect(self, *_):
         """Explicit user request to the service's normal desktop connector."""
@@ -145,6 +146,7 @@ class CodexConnectionController(QObject):
         self.timer.start(delay)
 
     def _failed(self, error):
+        self._details = {}
         self._set_state('error', error.get('message') or MESSAGES['error'], error.get('code', ''))
         self._schedule(retry=True)
 
@@ -162,14 +164,24 @@ class CodexConnectionController(QObject):
             parts = [label + ('可用' if abilities.get(key) else '不可用') for key, label in labels]
             mcp = '最近已验证' if value.get('mcp_ready') else '待核实'
             message = f'{message} 桌面{desktop}，MCP {mcp}。' + '、'.join(parts) + '。'
+            if isinstance(value.get('checked_at'),str):
+                try:
+                    stamp=datetime.fromisoformat(value['checked_at']).astimezone()
+                except ValueError:
+                    pass
+                else:
+                    message+=f' 最近探测 {stamp:%H:%M:%S}。'
         self._set_state(state, message, value.get('code', ''))
         self._schedule(retry=state in {'error', 'disconnected', 'unsupported'})
 
-    def _probe(self):
-        if not self.required or self._probe_pending is not None or self.connecting:
+    def _probe(self, *, force=False):
+        if not self.required or self.connecting:
+            return
+        # A manual check supersedes a timer reply. Coalesce repeated clicks.
+        if self._probe_pending is not None and (not force or self._probe_pending[2]):
             return
         self._serial += 1
-        token = (self._generation, self._serial)
+        token = (self._generation, self._serial, force)
         self._probe_pending = token
 
         def done(value=None, error=None):
@@ -181,7 +193,7 @@ class CodexConnectionController(QObject):
             else:
                 self._accept(value or {})
 
-        self.bridge.query('codex_connection', lambda value: done(value), lambda error: done(error=error))
+        self.bridge.query('codex_connection', lambda value: done(value), lambda error: done(error=error), force=force)
 
     def workers_running(self):
         return False

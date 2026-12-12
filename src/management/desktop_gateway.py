@@ -71,6 +71,8 @@ class DesktopGateway:
                 code = getattr(exc, 'code', 'desktop_queue_probe_failed')
                 result.update(state='unsupported' if code == 'desktop_queue_unsupported' else 'error',
                               code=code, message=getattr(exc, 'message', '无法核实 Codex 会话队列，请重新检查连接。'))
+            # Preserve the actual probe time on timer cache hits.
+            result['checked_at'] = datetime.now(timezone.utc).isoformat()
             self._queue_cache = key, time.monotonic() + (30 if result['ready'] else 5), result
             return {**base, **result}
 

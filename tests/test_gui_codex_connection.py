@@ -209,3 +209,20 @@ def test_settings_save_and_explicit_connect_are_separate(app, tmp_path):
         bridge.commands[-1]['callback']({'result': {'ready': True, 'state': 'ready'}})
         assert '已连接' in dialog.codex_bridge_note.text()
     finally:dispose_settings(app,dialog)
+
+def test_manual_check_bypasses_cache_and_supersedes_pending_timer(connection):
+    controller,bridge=connection
+    stale={'state':'ready','ready':True,'transport':'app_server_queue','capabilities':{'send_message':True}}
+    bridge.deliver('codex_connection',stale)
+    controller._tick()
+    timer=bridge.take('codex_connection')
+    assert timer['params']['force'] is False
+    controller.request_connect()
+    controller.request_check()
+    forced=bridge.take('codex_connection')
+    assert forced['params']['force'] is True and len(bridge.queries)==3 and not bridge.commands
+    forced['callback'](dict(stale,ready=False,state='unsupported',capabilities={'send_message':False},
+                            checked_at='2026-12-11T08:00:00+00:00'))
+    timer['callback'](stale)
+    assert not controller.ready and controller.snapshot()['capabilities']['send_message'] is False
+    assert '发送不可用' in controller.message and '最近探测' in controller.message

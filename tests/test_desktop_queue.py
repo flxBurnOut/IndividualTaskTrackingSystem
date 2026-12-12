@@ -30,10 +30,13 @@ def test_default_queue_reports_individual_abilities_without_legacy_or_activation
     assert status['ready'] and status['queue_ready'] and status['desktop_open'] is False
     assert status['capabilities'] == abilities and status['mcp_ready'] is None
     core.last_mcp_observation = (time.monotonic(), 'now')
-    assert gateway.status()['mcp_ready'] and calls == ['same']
+    cached = gateway.status()
+    assert cached['mcp_ready'] and calls == ['same']
+    assert cached['checked_at'] == status['checked_at']
     abilities['send_message'] = False
     status = gateway.status(force=True)
     assert not status['ready'] and status['capabilities']['read_progress']
+    assert calls == ['same', 'same']
     gateway.close()
 
 
