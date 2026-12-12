@@ -51,7 +51,8 @@ def write_shortcut(path, executable, data_dir):
         link.SetArguments(arguments)
         link.SetWorkingDirectory(str(executable.parent))
         link.SetDescription(APP_NAME+' · 打开已选择的数据空间')
-        link.SetIconLocation(str(executable),0)
+        icon = executable.parent / 'assets/app-icon.ico' if project and executable.suffix == '.py' else executable
+        link.SetIconLocation(str(icon),0)
         link.SetShowCmd(1)
         properties=link.QueryInterface(propsys.IID_IPropertyStore)
         properties.SetValue(pscon.PKEY_AppUserModel_ID,propsys.PROPVARIANTType(APP_USER_MODEL_ID))
@@ -72,8 +73,14 @@ def write_shortcut(path, executable, data_dir):
 def install_shortcuts(data_dir, executable=None):
     if os.name!='nt':raise OSError('此功能用于 Windows 桌面与开始菜单。')
     if executable is None:
-        if not getattr(sys,'frozen',False):raise ValueError('请使用已打包程序创建快捷方式。')
-        executable=Path(sys.executable).with_name('PersonalManagement.exe')
+        if getattr(sys,'frozen',False):
+            executable=Path(sys.executable).with_name('PersonalManagement.exe')
+        else:
+            from .portable_install import project_for, selected
+            executable = Path(__file__).resolve().with_name('__main__.py')
+            project = project_for(executable, data_dir)
+            if not project or selected(project) != executable:
+                raise ValueError('请从已启用的正式程序更新快捷方式。')
     from win32com.shell import shell
     # The shell resolves redirected Desktop/OneDrive locations for the current user.
     desktop=Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Desktop))

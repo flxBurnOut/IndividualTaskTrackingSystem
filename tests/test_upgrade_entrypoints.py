@@ -65,6 +65,56 @@ def test_shortcut_refresh_follows_selected_release_and_never_guesses(tmp_path):
     assert preview().returncode == 2
 
 
+def test_pinned_source_launch_repair_and_mcp_share_the_same_directory(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import tomllib
+    from management.portable_install import activate, selected
+    from management.codex_workspace import mcp_config
+    if os.name != 'nt':
+        pytest.skip('Requires Windows Script Host')
+    root = tmp_path / '隔离 源码'
+    data = root / 'data'
+    data.mkdir(parents=True)
+    (data / 'database.sqlite3').touch()
+    script = root / 'tools' / 'refresh_shortcuts.vbs'
+    script.parent.mkdir()
+    project = Path(__file__).resolve().parents[1]
+    shutil.copyfile(project / 'tools' / script.name, script)
+    shutil.copyfile(project / '启动个人事务管理.vbs', root / '启动个人事务管理.vbs')
+    scripts = root / '.venv' / 'Scripts'
+    scripts.mkdir(parents=True)
+    for name in ('python.exe','pythonw.exe'):
+        (scripts/name).touch()
+    src = root / 'release/local-runtime/PersonalManagement-1.9.0/src'
+    module = src / 'management'
+    (module / 'assets').mkdir(parents=True)
+    for name in ('__main__.py','__init__.py','gui.py','service.py','mcp_server.py','assets/app-icon.ico'):
+        (module / name).touch()
+    entry = module / '__main__.py'
+    activate(root, entry)
+    assert selected(root) == entry
+    def preview(*options):
+        return subprocess.run(['cscript.exe','//Nologo','//U',str(script),'/preview',*options],
+                              capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+    for option,extra in [(['/launch'],''),([], ' --install-shortcuts')]:
+        reply = preview(*option)
+        assert reply.returncode == 0
+        lines = reply.stdout.decode('utf-16-le').splitlines()
+        assert lines == [f'PYTHONPATH={src}', f'"{scripts / "pythonw.exe"}" -P -m management{extra} --data-dir "{data}"']
+    mcp = tomllib.loads(mcp_config(data,entry))['mcp_servers']['personal_management']
+    assert Path(mcp['command']) == scripts / 'python.exe'
+    assert mcp['args'] == ['-m','management','--mcp','--data-dir',str(data)]
+    assert Path(mcp['env']['PYTHONPATH']) == src
+    (module/'__init__.py').unlink()
+    assert preview('/launch').returncode == 2
+    with pytest.raises(ValueError):
+        selected(root)
+    with pytest.raises(ValueError):
+        activate(root, project / 'src/management/__main__.py')
+
+
 def test_registered_installer_selection_only_applies_to_its_executable(tmp_path, monkeypatch):
     application = tmp_path / 'app'
     custom = tmp_path / '个人资料'

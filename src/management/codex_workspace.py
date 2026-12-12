@@ -75,6 +75,15 @@ def mcp_config(data_dir, installed_executable=None) -> str:
     data_dir = require_channel_dir(data_dir, inspect_runtime=False)
     executable = Path(installed_executable or sys.executable).resolve()
     frozen = installed_executable is not None or bool(getattr(sys, "frozen", False))
+    source = Path(__file__).resolve().parents[1]
+    if installed_executable is not None and executable.suffix == '.py':
+        from .portable_install import project_for, selected
+        project = project_for(executable, data_dir)
+        if not project or selected(project) != executable:
+            raise WorkspaceError("请使用与原数据目录匹配的已启用源码。")
+        source = executable.parents[1]
+        executable = project / '.venv' / 'Scripts' / 'python.exe'
+        frozen = False
     if frozen:
         executable = executable.with_name("PersonalManagementService.exe")
         if not executable.is_file():
@@ -97,7 +106,7 @@ def mcp_config(data_dir, installed_executable=None) -> str:
     if not frozen:
         lines.extend([
             "", "[mcp_servers.personal_management.env]",
-            "PYTHONPATH = " + _json(str(Path(__file__).resolve().parents[1])),
+            "PYTHONPATH = " + _json(str(source)),
         ])
     return "\n".join(lines) + "\n"
 
