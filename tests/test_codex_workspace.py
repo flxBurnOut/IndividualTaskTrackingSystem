@@ -422,3 +422,16 @@ def test_intact_previous_managed_model_instructions_upgrade_without_changing_use
     assert path.read_text('utf-8').split('\n', 1)[1] == expected_instructions()
     assert config.read_bytes() == config_before
     assert workspace.prepare_workspace(tmp_path)['changed_files'] == []
+
+def test_fixed_schedule_review_policy_covers_each_route_without_expanding_permissions():
+    from management import ai, assistant_guidance as guidance, discussion_mcp, native_desktop
+    from management.ai_commands import CANDIDATE_COMMANDS
+    from management.workspace_instructions import instructions
+    managed,ordinary=instructions().split('SECTION B --',1)
+    rule=guidance.FIXED_SCHEDULE_REVIEW
+    assert 'missed_needs_catchup' in rule and 'explicitly' in rule and 'schedule_signature' in rule
+    for route in (ai.INSTRUCTIONS,discussion_mcp.instructions(ai.INSTRUCTIONS),native_desktop.instructions(),managed):
+        assert route.count(rule)==1 and "Use only this job's allowed_commands" in route
+        assert ', '.join(sorted(CANDIDATE_COMMANDS)) in route
+    assert ordinary.count(rule)==1 and guidance.MCP_INSTRUCTIONS.count(rule)==1
+    assert "Use only this job's allowed_commands" not in ordinary

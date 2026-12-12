@@ -510,7 +510,6 @@ def generate(input: dict, settings: dict, cancel: threading.Event, progress=None
         rpc.request('initialize', {'clientInfo': {'name': 'personal_management', 'version': __version__}, 'capabilities': {'experimentalApi': True}})
         rpc.send({'method': 'initialized', 'params': {}})
         instructions=INSTRUCTIONS
-        instructions += '\nFor fixed_schedule daily_review items, use submit_daily_review with date, plan_id, plan_version, schedule_signature and answers containing item_id/result. Course results: attended, absent, or missed_needs_catchup only when the user explicitly says the missed class needs catch-up. This atomically links attendance and recovery. Never mark an entire recurring event completed or infer actual absence before a class begins.'
 
         if input.get('plan_requested'):
             from .plan_assistance import GUIDANCE

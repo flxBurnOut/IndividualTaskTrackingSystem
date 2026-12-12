@@ -152,6 +152,14 @@ create_plan: {date,mode,title?,blocks:[{target_id,start?,end?,minutes?,completio
 save_review: {start,end,title?,text}
 set_recurring_rule: {id?,version?,anchor_id,title,content,completion_gate,days_before,estimated_minutes?,enabled?,effective_from?,effective_until?,acknowledge_anchor_change?,source_text?}
 """
+FIXED_SCHEDULE_REVIEW = (
+    "For fixed_schedule daily_review items, use submit_daily_review only when authorized. "
+    "Include date, plan_id, plan_version, schedule_signature and answers with item_id/result. "
+    "Course results are attended, absent, or missed_needs_catchup. Choose missed_needs_catchup "
+    "only when the user explicitly says the missed class needs catch-up. This links attendance "
+    "and recovery atomically. Never infer absence before class or complete the entire recurring event."
+)
+BACKGROUND_INSTRUCTIONS += "\n" + FIXED_SCHEDULE_REVIEW
 BACKGROUND_INSTRUCTIONS += "\nSupported candidate commands: " + ", ".join(sorted(CANDIDATE_COMMANDS)) + ". Use only this job's allowed_commands."
 
 CONTEXT_INSTRUCTIONS="""
@@ -216,6 +224,7 @@ MCP_INSTRUCTIONS = (
     "批量资料优先 read_material_batch/checkpoint_context_batch，独立详情或集合用 read_context_batch；逐项保留版本和续读位置。"
     "如果当前会话关联软件事项，每轮先 begin_discussion，最后 submit_candidate；"
     "身份由 Codex 调用上下文提供，不能指定其他会话。受管事项只返回候选，由用户在软件确认。"
+    + "\n" + FIXED_SCHEDULE_REVIEW
 )
 
 def managed_instructions(base, server='personal_management_discussion'):
@@ -267,6 +276,7 @@ to candidates. Keep the same business job, operation and provider thread.
 END OF SECTION A
 
 SECTION B -- ONLY FOR AN UNBOUND ORDINARY BUSINESS CHAT
+""" + FIXED_SCHEDULE_REVIEW + """
 The user may ask you to register or update information directly in the shared
 business service. Read fresh context and exact object versions before each change.
 Use the registered personal_management business tools or execute_command with a
