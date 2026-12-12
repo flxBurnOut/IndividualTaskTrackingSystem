@@ -6,15 +6,21 @@
 
 已登记文件保存在「原文件」目录。设置中的「数据与高级」提供增量备份、恢复演练与「存储与清理」。GUI、后台和各 MCP 入口共用所选数据空间。
 
-双击本项目的启动脚本即可打开已启用的正式版。各个本地安装包位于 `release/PersonalManagement-<版本>/`。下方保留 v1.2.0 的历史下载链接。[正式启动入口](启动个人事务管理.vbs) · [1.9.0 发布说明](docs/发布说明_1.9.0.md)
+## Windows 正式版
 
-Windows 本地个人事务管理软件。课程、项目、任务、计划、复盘、资料与可选的 Codex 协助，共用一份本机业务记录。基于 Python、PySide6 和 SQLite。
+**[下载 1.9.0 安装程序（Windows x64）](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/download/v1.9.0/PersonalManagement-1.9.0-Setup-x64.exe)** · [SHA-256 校验文件](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/download/v1.9.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/tag/v1.9.0)
 
-本版已加入手动体验改造，以及预览后一次保存的批量录入、任务拆分：独立任务池、快速记录、单日计划草稿、依赖编辑、手动课程内容维护、无计划反馈回读和可选助手入口。详见[使用说明](docs/使用说明.md)。下面的 v1.2.0 下载链接仍为历史安装包。
+1.9.0 在“今天”优先展示当天安排。“任务”可以直接录入、查找、编辑和加入今天。复盘页按行核对反馈，设置页分开展示增量备份、恢复演练与升级快照。[发布说明](docs/发布说明_1.9.0.md) · [使用说明](docs/使用说明.md)
 
 ## 安装与升级
 
-从 [v1.2.0 Release](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/tag/v1.2.0) 下载 `PersonalManagement-1.2.0-Setup-x64.exe` 和 `SHA256SUMS.txt`，运行安装程序，再从“个人事务管理”快捷方式启动。仓库为私有，下载需要相应访问权限。安装器按当前 Windows 用户安装，无需把个人数据放进程序目录。旧版用户请先阅读下方升级说明，安装时核对原数据位置。
+下载后可在文件所在目录运行以下 PowerShell 命令，将结果与 `SHA256SUMS.txt` 中的值核对。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\PersonalManagement-1.9.0-Setup-x64.exe'
+```
+
+运行安装程序后，从“个人事务管理”快捷方式启动。程序按当前 Windows 用户安装。已有数据的用户请先按下方说明退出旧版，再核对原数据目录。
 
 | 内容 | 默认位置 |
 | --- | --- |
@@ -52,6 +58,7 @@ Windows 本地个人事务管理软件。课程、项目、任务、计划、复
 - [会话与原文件目录](docs/固定会话与原文件目录.md) 保留 v1.0.1 的资料布局说明。当前原件和备份操作见[使用说明](docs/使用说明.md#文件夹备份与恢复)。
 - [Codex 接口](docs/Codex接口与后台推理.md) 保留 v1.1.0 的接口说明。当前连接路径见[桌面连接维护](docs/开发与扩展.md#桌面连接维护)。
 - [开发与扩展](docs/开发与扩展.md)：源码运行、接口和发布检查。
+- [v1.9.0 发布说明](docs/发布说明_1.9.0.md) · [v1.8.1 发布说明](docs/发布说明_1.8.1.md)
 - [v1.2.0 发布说明](docs/发布说明_1.2.0.md)：新手引导、按面板记忆和编辑保护。
 - [v1.1.1 发布说明](docs/发布说明_1.1.1.md)：后台托盘、窗口复用和正常退出。
 - [v1.1.0 发布说明](docs/发布说明_1.1.0.md)：保留资料、版本核验和安全更新退出。
@@ -69,6 +76,8 @@ Windows 本地个人事务管理软件。课程、项目、任务、计划、复
 v1.0.0 沿用已冻结的功能，用户已完成日常使用体验验收并同意首发；这不代表所有测试清单项目、设备和长期运行场景都逐项通过。
 
 ## 从源码运行
+
+在已配置正式入口的本地项目中，双击[启动个人事务管理.vbs](启动个人事务管理.vbs)即可打开选定的正式版。Git 标签 `v1.9.0` 对应已发布安装包的构建源码。`Windows` 分支另含固定版本源码的启动与快捷方式维护支持。
 
 需要 Python 3.12 或更高版本。在项目目录的 PowerShell 中执行：
 
