@@ -43,6 +43,11 @@ def test_unsupported_reference_and_storage_filters(app,tmp_path,monkeypatch):
         assert result['params']['extension']=='.mp4'
         result['callback']({'items':[{'entity_id':'a','version':1,'size':90,'relative_path':'videos/test.mp4'}],'total':1,'next_offset':None})
         assert dialog.files.count()==1 and 'test.mp4' in dialog.files.item(0).text()
+        dialog.refresh_file.click()
+        query=bridge.take('original_status')
+        assert query['params']=={'id':'a','force':True}
+        query['callback']({'state':'ok','path':'videos/test.mp4'})
+        assert '一致' in dialog.status.text()
     finally:dialog.close()
 
 

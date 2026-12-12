@@ -252,3 +252,29 @@ def test_nested_note_discussion_follows_its_real_course_not_current_selection(ap
         assert calls[0][0][0]['id']=='real-course' and calls[0][1]=={'intent':'course_notes','note_id':note['id']}
         assert bridge.commands==[]
     finally:page.close()
+
+@pytest.mark.parametrize('missing', [True,False])
+def test_review_cleanup_is_explicit_and_uses_preview(app,monkeypatch,missing):
+    from management.gui_academic import OriginalsDialog,QFileDialog,QInputDialog,QMessageBox
+    bridge=ControlledBridge()
+    dialog=OriginalsDialog(bridge,None)
+    row={'path':'sample.bin','id':'one','version':3,'state':'missing'} if missing else {
+        'path':'file.pdf','sha256':'a'*64,'size':64,'duplicate_count':0}
+    bridge.deliver('original_review',dict(items=[] if missing else [row],issues=[row] if missing else [],
+                   registered_count=1,missing=['sample.bin'] if missing else []))
+    monkeypatch.setattr(QInputDialog,'getItem',lambda *a:(a[3][-1],True))
+    monkeypatch.setattr(QFileDialog,'getExistingDirectory',lambda *_:'verified')
+    try:
+        for answer in (QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Yes):
+            monkeypatch.setattr(QMessageBox,'warning',lambda *_:answer)
+            dialog.save.click()
+            if missing:
+                bridge.deliver('storage_file_preview',dict(missing=True,version=3,backed_up=True,links=[],preview_token='abc'))
+            if answer==QMessageBox.StandardButton.Cancel:assert not bridge.commands
+        saved=bridge.commands[0]
+        assert saved['payload']['permanent'] and saved['payload']['snapshot']=='verified'
+        if missing:
+            assert saved['name']=='storage_file' and saved['payload']['missing_only'] and saved['payload']['preview_token']=='abc'
+        else:
+            assert saved['name']=='clean_residual' and saved['payload']['category']=='unregistered'
+    finally:dialog.close()

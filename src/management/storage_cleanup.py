@@ -118,7 +118,7 @@ def file_info(core,c,p):
                                  others,same,alternate,backed,str(path),f['size'],None if entity['archived'] else actual.is_file()]).encode()).hexdigest()
     return {**f,'version':entity['version'],'title':entity['title'],'archived':entity['archived'],'preview_token':token,
             'links':links,'other_records':others,'shared_path':bool(same),'alternate':alternate,'other_paths':len(alternative),
-            'backed_up':backed,'backup_snapshot':str(path) if path else None,'releasable_bytes':free}
+            'missing':not actual.is_file(),'backed_up':backed,'backup_snapshot':str(path) if path else None,'releasable_bytes':free}
 
 
 def verify_removal(info, *, digest=False):
@@ -169,6 +169,10 @@ def prepare_file(core,p):
             raise BusinessError('has_children','此资料仍有下属记录，请先调整归属。')
     sha,size=info['sha256'],info['size']
     info['mode']=mode
+    if p.get('missing_only'):
+        if mode!='purge' or not info['missing'] or info['archived'] or not p.get('preview_token'):
+            raise BusinessError('storage_changed','仅可删除已预览的缺失原件记录，请重新对账。')
+        info['missing_only']=True
     verify_removal(info,digest=True)
     dest=_archive_path(core.root/library.ROOT_NAME/library.relative(info['relative_path']))
     internal=_plain_path(core.root/'blobs'/sha)
@@ -255,7 +259,7 @@ def finish(core,rid):
         freed=0
         try:
             verify_removal(info)
-            if info['mode']!='restore' and not info['archived'] and not other and file.exists():
+            if info['mode']!='restore' and not info.get('missing_only') and not info['archived'] and not other and file.exists():
                 library._remove_old(file,sha,info['size'])
                 freed+=info['size']
             internal=_plain_path(core.root/'blobs'/sha)
@@ -401,9 +405,37 @@ def residuals(core,c):
     return {'items':items}
 
 
+def clean_unregistered(core,p):
+    """Only the exact loose file reviewed and covered by the selected backup."""
+    rel=library.relative(p.get('path'))
+    if p.get('permanent') is not True:
+        raise BusinessError('confirmation_required','请确认永久清理未登记文件。')
+    path=_archive_path(core.root/library.ROOT_NAME/rel,file=True)
+    sha,size=_digest(path)
+    if sha!=p.get('sha256') or size!=p.get('size'):
+        raise BusinessError('storage_changed','文件已变化，请重新对账。')
+    snapshot,manifest=selected_backup(core,p,required=True)
+    covered=any(f['path']==rel and not f['registered'] and (f['sha256'],f['size'])==(sha,size)
+                for f in manifest['originals'])
+    info={'mode':'purge','entity_id':None,'backup_snapshot':str(snapshot),'backed_up':covered,'sha256':sha,'size':size}
+    verify_removal(info,digest=True)
+    with core.store.lock,core.store.connect() as c:
+        if any(name.casefold()==rel.casefold() for (name,) in c.execute('SELECT relative_path FROM library_files')):
+            raise BusinessError('storage_changed','文件已登记，请重新对账。')
+        for (local,) in c.execute("SELECT json_extract(data,'$.local_path') FROM entities WHERE type='file_reference'"):
+            if local and Path(local).exists() and path.samefile(local):
+                raise BusinessError('file_referenced','该文件仍有外部路径引用。')
+        original_storage.check_jobs(c,info)
+        with original_storage.delete_access(path):
+            verify_removal(info)
+        library._remove_old(path,sha,size)
+    return {'removed_bytes':size,'removed_files':1}
+
+
 def clean_residual(core,p):
     if p.get('confirm') is not True:raise BusinessError('confirmation_required','请先核对扫描结果。')
     category=p.get('category')
+    if category=='unregistered':return clean_unregistered(core,p)
     if category=='upgrade':
         from .upgrade_storage import retain_count,prune_snapshots
         return prune_snapshots(core.root,retain_count(core.root),apply=True)

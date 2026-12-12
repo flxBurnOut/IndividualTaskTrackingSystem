@@ -616,3 +616,37 @@ def test_cleanup_rejects_uncovered_or_corrupt_objects_and_stale_preview(tmp_path
     with pytest.raises(BusinessError,match='备份'):
         operate(first,'clear',preview)
     assert path.read_bytes()==original and core.query('get',id=first['id'])['entity']==first
+
+def test_review_cleanup_checks_snapshot_path_registration_and_reappearing_file(tmp_path):
+    from management.storage_maintenance import rehearse
+    core,_,e,path=owned_original(tmp_path)
+    vault=tmp_path/'vault';vault.mkdir()
+    loose=path.with_name('unregistered.pdf')
+    loose.write_bytes(b'loose')
+    row=core.query('original_review')['items'][0]
+    snap=cmd(core,'backup',{'target_dir':str(vault)})['path']
+    rehearse(core.resources,snap,tmp_path)
+    payload=dict(row,category='unregistered',confirm=True,permanent=True,snapshot=snap)
+    with pytest.raises(BusinessError):cmd(core,'clean_residual',dict(payload,path='../bad'))
+    with pytest.raises(BusinessError):cmd(core,'clean_residual',dict(payload,permanent=False))
+    loose.write_bytes(b'other')
+    with pytest.raises(BusinessError,match='变化'):cmd(core,'clean_residual',payload)
+    loose.write_bytes(b'loose')
+    cmd(core,'clean_residual',payload)
+    assert not loose.exists()
+    loose.write_bytes(b'loose')
+    cmd(core,'register_original',{k:row[k] for k in ('path','sha256','owner_id')})
+    with pytest.raises(BusinessError,match='已登记'):cmd(core,'clean_residual',payload)
+    assert loose.read_bytes()==b'loose'
+    data=path.read_bytes()
+    path.chmod(0o666);path.unlink()
+    info=core.query('storage_file_preview',id=e['id'],snapshot=snap)
+    assert info['missing']
+    args=dict(id=e['id'],version=e['version'],mode='purge',permanent=True,confirm=True,
+              missing_only=True,preview_token=info['preview_token'],snapshot=snap)
+    path.write_bytes(data)
+    with pytest.raises(BusinessError,match='重新'):cmd(core,'storage_file',args)
+    assert path.read_bytes()==data
+    path.unlink()
+    cmd(core,'storage_file',args)
+    with pytest.raises(BusinessError):core.query('get',id=e['id'])

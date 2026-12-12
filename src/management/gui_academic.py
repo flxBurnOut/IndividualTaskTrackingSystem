@@ -326,6 +326,39 @@ class OriginalsDialog(_QueryDialog):
             item.setText(value['path']+' · '+label)
         self.bridge.query('original_status',loaded,self.failed,id=row['id'],force=True)
 
+    def remove(self,row):
+        loose=not row.get('state')
+        snapshot=QFileDialog.getExistingDirectory(self,'选择已通过恢复演练的完整备份快照')
+        if not snapshot:return
+        def confirm(info):
+            if self.closed or not isValid(self):return
+            if loose:
+                title='永久清理未登记文件'
+                details=f"未登记文件，{row['size']:,} 字节。仅在备份覆盖且没有登记或引用时清理。"
+                command='clean_residual'
+                args={k:row[k] for k in ('path','sha256','size')}
+                args['category']='unregistered'
+            else:
+                if not info['missing'] or info['version']!=row['version']:
+                    self.failed({'message':'原件状态已变化，请重新对账。'})
+                    return
+                if not info['backed_up']:
+                    self.failed({'message':'备份未覆盖此原件，已停止删除。'})
+                    return
+                title='永久删除缺失原件的记录'
+                details='将删除记录和关联。关联项共 '+str(len(info['links']))+' 个。'
+                details+=''.join('\n'+link['title'] for link in info['links'])
+                command='storage_file'
+                args={'id':row['id'],'version':row['version'],'mode':'purge','missing_only':True,
+                      'preview_token':info['preview_token']}
+            result=QMessageBox.warning(self,title,row['path']+'\n'+details+'\n确认继续？',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,QMessageBox.StandardButton.Cancel)
+            if result!=QMessageBox.StandardButton.Yes:return
+            self.save.setEnabled(False)
+            self.bridge.command(command,dict(args,snapshot=snapshot,confirm=True,permanent=True),lambda _:self.reload(),self.failed)
+        if loose:confirm(None)
+        else:self.bridge.query('storage_file_preview',confirm,self.failed,id=row['id'],snapshot=snapshot)
+
     def register(self):
         item=self.files.currentItem()
         if item is None:return
@@ -336,6 +369,7 @@ class OriginalsDialog(_QueryDialog):
             actions = {'保留当前状态':'keep','从备份恢复':'restore'}
             if row['state']=='missing':
                 actions['重新指定文件']='relink'
+                actions['确认删除该记录']='remove'
             else:
                 actions['登记为新版本']='register_version'
             choice,ok=QInputDialog.getItem(self,'处理原件',row['path'],list(actions),0,False)
@@ -343,6 +377,7 @@ class OriginalsDialog(_QueryDialog):
                 return
             args={k:v for k,v in row.items() if k in ('id','version','observed_sha256')}
             args['action']=actions[choice]
+            if args['action']=='remove':return self.remove(row)
             if args['action']=='restore':
                 args['snapshot']=QFileDialog.getExistingDirectory(self,'选择含此版本的备份快照')
                 if not args['snapshot']:return
@@ -354,6 +389,9 @@ class OriginalsDialog(_QueryDialog):
             self.bridge.command('resolve_original',args,lambda _:self.reload(),self.failed)
             return
         owner=row.get('owner_title') or '未归类'
+        choice,ok=QInputDialog.getItem(self,'未登记文件',row['path'],['保留','补登记','清理未登记文件'],0,False)
+        if not ok or choice=='保留':return
+        if choice=='清理未登记文件':return self.remove(row)
         if QMessageBox.question(self,'登记原件',f"保留原路径并将「{row['path']}」登记到「{owner}」？")!=QMessageBox.StandardButton.Yes:return
         self.save.setEnabled(False)
         self.bridge.command('register_original',{k:row[k] for k in ('path','sha256','owner_id')},lambda _:self.reload(),self.failed)

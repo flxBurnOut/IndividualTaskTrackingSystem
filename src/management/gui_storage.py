@@ -59,7 +59,8 @@ class StorageDialog(QDialog):
         self.prev=button('上一页',lambda:self.load(max(0,self.offset-40)))
         self.follow=button('下一页',lambda:self.load(self.next_offset))
         self.count=QLabel();pager=QHBoxLayout();panel.addLayout(pager)
-        for field in (self.prev,self.follow,self.count):pager.addWidget(field)
+        self.refresh_file=button('刷新所选状态',self.refresh_selected)
+        for field in (self.prev,self.follow,self.count,self.refresh_file):pager.addWidget(field)
         self.mode=choices([('移入回收站','trash'),('仅清理本地文件，保留记录','clear'),('转为外部路径引用','reference'),
                            ('从回收站恢复','restore'),('永久删除文件与记录','purge')])
         actions=QHBoxLayout();panel.addLayout(actions)
@@ -82,7 +83,19 @@ class StorageDialog(QDialog):
         bridge.query('list',lambda r:populate(self.course,r),self.error,type='course',limit=500)
         self.search()
 
+    def refresh_selected(self):
+        item=self.files.currentItem()
+        if not item or self.view.currentData():return
+        row=item.data(Qt.ItemDataRole.UserRole)
+        serial=self.serial
+        def loaded(info):
+            if self.closed or serial!=self.serial or self.files.currentItem()!=item:return
+            label={'ok':'一致','missing':'原件缺失','modified':'已被外部修改'}[info['state']]
+            self.status.setText(info['path']+' · '+label+('，可在原文件对账中处理。' if info['state']!='ok' else ''))
+        self.bridge.query('original_status',loaded,self.error,id=row['entity_id'],force=True)
+
     def change_view(self):
+        self.refresh_file.setEnabled(not self.view.currentData())
         self.mode.setCurrentIndex(3 if self.view.currentData() else 0)
         self.search()
 
