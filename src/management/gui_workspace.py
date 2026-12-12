@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtCore import Qt, Signal, QUrl, QTimer
+from .gui_icons import symbol_icon
+from .gui_theme import bind_theme, color
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QMenu, QPushButton, QScrollArea, QSplitter,
@@ -35,6 +37,9 @@ class WorkspacePage(QWidget):
         self.assistants_visible = True
         self.assistant_buttons = []
         self.last_result = None
+        self._positions = {}
+        self._scope_selection = {}
+        self._term_generation = 0
         self.files_offset, self.files_history = 0, []
         self.content_offsets = {'children': 0, 'assessments': 0, 'events': 0}
         self.content_history = {key: [] for key in self.content_offsets}
@@ -53,7 +58,9 @@ class WorkspacePage(QWidget):
         directory_layout.setContentsMargins(15, 17, 15, 14)
         top = QHBoxLayout()
         top.addWidget(plain_label("项目目录", "SectionHeading"), 1)
-        refresh = make_button("↻", self.refresh)
+        self.refresh_button = refresh = make_button("", self.refresh)
+        refresh.setAccessibleName("刷新目录")
+        bind_theme(self, self._update_refresh_icon)
         refresh.setToolTip("刷新目录")
         refresh.setFixedWidth(36)
         top.addWidget(refresh)
@@ -74,7 +81,9 @@ class WorkspacePage(QWidget):
         directory_layout.addWidget(self.tree, 1)
         directory_layout.addWidget(plain_label("展开查看下级；拖动可调整归属。", "Quiet"))
         split.addWidget(directory)
-        scroll = QScrollArea()
+        self.scroll = scroll = QScrollArea()
+        self._pending_scroll = None
+        scroll.verticalScrollBar().rangeChanged.connect(self._restore_scroll)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.content = QWidget()
@@ -88,9 +97,43 @@ class WorkspacePage(QWidget):
         layout.addWidget(split)
         self.empty()
 
+    def _update_refresh_icon(self):
+        self.refresh_button.setIcon(symbol_icon('update', color('muted')))
+
+    def _restore_scroll(self, *_):
+        if self._pending_scroll is None:
+            return
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(self._pending_scroll)
+
+    def _remember_scroll(self):
+        if self.last_result:
+            self._positions[self.last_result["entity"]["id"]] = self.scroll.verticalScrollBar().value()
+
+    def _clear_selection(self, *, keep_tree=False):
+        self.generation += 1
+        self._pending_scroll = None
+        self.current_entity = self.last_result = None
+        self.assistant_buttons = []
+        if not keep_tree:
+            self.tree.setCurrentItem(None)
+            self.tree._selected_id = None
+        self.empty()
+
+    def reset_location(self):
+        self._scope_selection.clear()
+        self._positions.clear()
+        self._clear_selection()
+
     def change_period(self,*_):
-        self.tree.term_scope=self.period_filter.currentData()
+        self._remember_scroll()
+        self._clear_selection()
+        self.tree.term_scope = scope = self.period_filter.currentData()
+        self.tree._selected_id = identifier = self._scope_selection.get(scope)
         self.tree.refresh()
+        if identifier:
+            self._reset_pages()
+            self.load_workspace(identifier)
 
     def manage_terms(self):
         from .gui_academic import AcademicDialog
@@ -124,15 +167,21 @@ class WorkspacePage(QWidget):
         self.sidebar_collapsed_changed.emit(self.sidebar_collapsed)
 
     def reload_periods(self):
+        self._term_generation += 1
+        generation = self._term_generation
         def loaded(result):
+            if self._term_generation != generation:
+                return
             selected = self.period_filter.currentData()
             self.period_filter.blockSignals(True)
-            while self.period_filter.count()>4:
-                self.period_filter.removeItem(4)
+            while self.period_filter.count()>5:
+                self.period_filter.removeItem(5)
             for term in result.get('items', []):
                 self.period_filter.addItem(term['title'],term['id'])
             self.period_filter.setCurrentIndex(max(0,self.period_filter.findData(selected)))
             self.period_filter.blockSignals(False)
+            if self.period_filter.currentData() != selected:
+                self.change_period()
         self.bridge.query('academic_terms',loaded,self.show_error)
 
     def set_types(self, types):
@@ -171,17 +220,38 @@ class WorkspacePage(QWidget):
             self.bridge.query("get", loaded, self.show_error, id=entity["id"])
             return
         if not self.current_entity or self.current_entity["id"] != entity["id"]:
-            self.files_offset, self.files_history = 0, []
-            self.content_offsets = {key: 0 for key in self.content_offsets}
-            self.content_history = {key: [] for key in self.content_offsets}
-            self.completed_tasks_expanded=False
+            self._remember_scroll()
+            self._clear_selection(keep_tree=True)
+            self._reset_pages()
+        self.tree._selected_id = entity["id"]
         self.current_entity = entity
         self.load_workspace(entity["id"])
+
+    def _reset_pages(self):
+        self.files_offset, self.files_history = 0, []
+        self.content_offsets = {key: 0 for key in self.content_offsets}
+        self.content_history = {key: [] for key in self.content_offsets}
+        self.completed_tasks_expanded = False
 
     def load_workspace(self, identifier):
         self.generation += 1
         generation = self.generation
-        self.bridge.query("object_workspace", lambda result: self.render(result) if generation == self.generation else None, self.show_error, id=identifier, files_offset=self.files_offset, separate_tasks=True,
+        scope = self.period_filter.currentData()
+        def loaded(result):
+            if generation != self.generation:
+                return
+            if result.get('outside_scope') or result['entity'].get('archived'):
+                self._scope_selection.pop(scope, None)
+                self._positions.pop(identifier, None)
+                self._clear_selection()
+                return
+            self._scope_selection[scope] = identifier
+            self.render(result)
+        def failed(error):
+            if generation == self.generation:
+                self.show_error(error)
+        self.bridge.query("object_workspace", loaded, failed, id=identifier, term_scope=scope,
+                          files_offset=self.files_offset, separate_tasks=True,
                           offset=self.content_offsets['children'], assessments_offset=self.content_offsets['assessments'], events_offset=self.content_offsets['events'])
 
     def section_header(self, title, action=None, label=None):
@@ -192,6 +262,7 @@ class WorkspacePage(QWidget):
         self.content_layout.addLayout(row)
 
     def render(self, result):
+        self._remember_scroll()
         self.last_result = result
         entity = result["entity"]
         self.current_entity = entity
@@ -392,6 +463,17 @@ class WorkspacePage(QWidget):
         footer.addWidget(archive)
         self.content_layout.addWidget(footer)
         self.content_layout.addStretch()
+        self._pending_scroll = self._positions.get(entity["id"], 0)
+        self._restore_scroll()
+        if self._pending_scroll:
+            # The final range is reported after the new children become visible.
+            def finish_scroll():
+                if self.last_result is result:
+                    self._restore_scroll()
+                    self._pending_scroll = None
+            QTimer.singleShot(0, self, lambda: QTimer.singleShot(0, self, finish_scroll))
+        else:
+            self._pending_scroll = None
 
     def content_pager(self, key, total, count, next_offset, label):
         offset = self.content_offsets[key]

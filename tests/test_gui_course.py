@@ -278,3 +278,60 @@ def test_review_cleanup_is_explicit_and_uses_preview(app,monkeypatch,missing):
         else:
             assert saved['name']=='clean_residual' and saved['payload']['category']=='unregistered'
     finally:dialog.close()
+
+
+def test_workspace_restores_scoped_location_without_keeping_archived_course(app,tmp_path):
+    core = Core(tmp_path/'synthetic')
+    course = cmd(core,'create',{'type':'course','title':'Synthetic navigation'})['result']['entity']
+    bridge = QueuedCoreBridge(core)
+    page = WorkspacePage(bridge)
+    try:
+        page.resize(920, 330)
+        page.show()
+        page.set_types(TYPES)
+        page.open_object(course)
+        wait(app, lambda: bridge.pending == 0)
+        assert page.period_filter.findData('unassigned') >= 0
+        assert not page.refresh_button.icon().isNull() and page.refresh_button.accessibleName() == '刷新目录'
+        bar = page.scroll.verticalScrollBar()
+        wait(app, lambda: bar.maximum() > 30)
+        bar.setValue(30)
+        page.refresh_button.click()
+        wait(app, lambda: bridge.pending == 0)
+        wait(app, lambda: bar.value() == 30)
+        page.period_filter.setCurrentIndex(page.period_filter.findData('history'))
+        wait(app, lambda: bridge.pending == 0)
+        assert page.current_entity is None and page.last_result is None
+        assert core.query('object_workspace', id=course['id'], term_scope='history').get('outside_scope')
+        page.period_filter.setCurrentIndex(0)
+        wait(app, lambda: bridge.pending == 0)
+        for _ in range(10):app.processEvents()
+        assert bar.value() == 30, (bar.maximum(), page._positions, page._scope_selection, page.current_entity)
+        assert page.current_entity['id'] == course['id'] and bridge.commands == []
+        cmd(core, 'archive', {'id':course['id'],'archived':True,'version':course['version']})
+        page.refresh()
+        wait(app, lambda: bridge.pending == 0)
+        assert page.current_entity is None and page.last_result is None and not page._scope_selection
+    finally:
+        page.close()
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_late_workspace_does_not_restore_previous_scope_or_epoch(app):
+    bridge = ControlledBridge()
+    page = WorkspacePage(bridge)
+    try:
+        course = entity('course','course','Synthetic')
+        page.open_object(course)
+        old = bridge.take('object_workspace')
+        page.period_filter.setCurrentIndex(1)
+        old['callback']({'entity':course})
+        assert page.current_entity is None
+        page.open_object(course)
+        old = bridge.take('object_workspace')
+        page.reset_location()
+        old['callback']({'entity':course})
+        assert page.current_entity is None and not page._positions
+    finally:
+        page.close()

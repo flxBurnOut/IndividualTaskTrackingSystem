@@ -102,6 +102,12 @@ def prepare_local_file(p):
 def object_workspace(core,c,p):
     from .presentation import Presenter
     presenter=Presenter(core,c)
+    if 'term_scope' in p:
+        from .academic_terms import scope_filter
+        clause, params = scope_filter(c, p['term_scope'])
+        if not c.execute('SELECT 1 FROM entities WHERE id=? AND archived=0 AND '+clause,
+                         [p['id'], *params]).fetchone():
+            return {'outside_scope': True}
     entity=presenter.entity(core.store.get(c,p['id']))
     if entity['type'] in ('course','timetable'):
         from .academic_terms import describe

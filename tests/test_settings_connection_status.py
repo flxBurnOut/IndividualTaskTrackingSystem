@@ -164,3 +164,15 @@ def test_project_receipt_alone_never_reports_desktop_readiness(app, tmp_path):
         assert '已连接' not in dialog.codex_project_note.text()
     finally:
         dispose_settings(app,dialog)
+
+
+def test_settings_uses_single_actual_probe_timestamp(app, connected_settings):
+    from management.gui_codex_connection import connection_summary
+    dialog, _, connection, _ = connected_settings
+    value = dict(state='disconnected', ready=False, checked_at='2026-12-11T08:02:01+00:00')
+    connection._accept(value)
+    assert connection.message == connection_summary(value)
+    assert dialog.codex_bridge_note.text().endswith(connection.message)
+    assert dialog.codex_bridge_note.text().count('最近探测') == 1
+    assert '2026-12-11' in connection.message
+    assert '待核实' in connection_summary(dict(value,checked_at='invalid'))

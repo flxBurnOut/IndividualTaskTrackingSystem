@@ -495,6 +495,8 @@ class MainWindow(QMainWindow):
     def _apply_display_preferences(self, settings, epoch=None, revision=None):
         if epoch == self._display_epoch and revision is not None and self._display_revision is not None and revision < self._display_revision:
             return
+        if self._display_epoch is not None and epoch is not None and self._display_epoch != epoch:
+            self.workspace_page.reset_location()
         self._display_epoch, self._display_revision = epoch, revision
         self._assistants_visible = assistants_visible(settings)
         for page in (self.today_page, self.workspace_page, self.review_page):

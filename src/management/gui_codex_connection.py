@@ -19,6 +19,26 @@ MESSAGES = {
 }
 
 
+def connection_summary(value):
+    """Use the service observation time, also for dialogs without a controller."""
+    state = value.get('state') or ('ready' if value.get('ready') else 'checking')
+    message = value.get('message') or MESSAGES.get(state, MESSAGES['error'])
+    if value.get('transport') == 'app_server_queue':
+        desktop = {True:'已打开', False:'已关闭', None:'待核实'}[value.get('desktop_open')]
+        abilities = value.get('capabilities') or {}
+        labels = [('read_progress','读进度'), ('send_message','发送'), ('withdraw_queued','撤回排队'), ('stop_started','停止已开始回合')]
+        parts = [label + ('可用' if abilities.get(key) else '不可用') for key, label in labels]
+        mcp = '最近已验证' if value.get('mcp_ready') else '待核实'
+        message = f'{message} 桌面{desktop}，MCP {mcp}。' + '、'.join(parts) + '。'
+    if value.get('checked_at'):
+        try:
+            stamp = datetime.fromisoformat(value['checked_at']).astimezone()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return message + ' 最近探测时间待核实。'
+        message += f' 最近探测 {stamp:%Y-%m-%d %H:%M:%S}。'
+    return message
+
+
 class CodexConnectionController(QObject):
     """A backend connection snapshot; polling never launches or sends a message.
 
@@ -156,21 +176,7 @@ class CodexConnectionController(QObject):
             state = 'disconnected'
         self._details = {key: value[key] for key in ('desktop_version', 'checked_at', 'project_ready',
             'mcp_ready', 'mcp_status', 'mcp_checked_at', 'desktop_open', 'capabilities', 'transport', 'queue_ready') if key in value}
-        message = value.get('message', '')
-        if value.get('transport') == 'app_server_queue':
-            desktop = {True:'已打开', False:'已关闭', None:'待核实'}[value.get('desktop_open')]
-            abilities = value.get('capabilities', {})
-            labels = [('read_progress','读进度'), ('send_message','发送'), ('withdraw_queued','撤回排队'), ('stop_started','停止已开始回合')]
-            parts = [label + ('可用' if abilities.get(key) else '不可用') for key, label in labels]
-            mcp = '最近已验证' if value.get('mcp_ready') else '待核实'
-            message = f'{message} 桌面{desktop}，MCP {mcp}。' + '、'.join(parts) + '。'
-            if isinstance(value.get('checked_at'),str):
-                try:
-                    stamp=datetime.fromisoformat(value['checked_at']).astimezone()
-                except ValueError:
-                    pass
-                else:
-                    message+=f' 最近探测 {stamp:%H:%M:%S}。'
+        message = connection_summary(dict(value, state=state))
         self._set_state(state, message, value.get('code', ''))
         self._schedule(retry=state in {'error', 'disconnected', 'unsupported'})
 

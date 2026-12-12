@@ -121,9 +121,9 @@ class CodexSettingsControls:
     def show_connection_state(self, value):
         if self._models_closed:
             return
-        from .gui_codex_connection import MESSAGES
+        from .gui_codex_connection import connection_summary
         state = value.get('state') or ('ready' if value.get('ready') else 'checking')
-        message = value.get('message') or MESSAGES.get(state, MESSAGES['error'])
+        message = (value.get('message') if self.codex_connection is not None else None) or connection_summary(value)
         self.codex_bridge_note.setText('Codex 连接：' + message)
         self.codex_bridge_start.setText('检查连接' if value.get('ready') else '连接 Codex')
         self.codex_bridge_start.setEnabled(not value.get('connect_pending') and state != 'disabled')
