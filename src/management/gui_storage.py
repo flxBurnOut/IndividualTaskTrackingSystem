@@ -76,11 +76,35 @@ class StorageDialog(QDialog):
             actions.addWidget(button(label,slot))
         self.status=QLabel();self.status.setWordWrap(True);outer.addWidget(self.status);outer.addWidget(button('关闭',self.accept))
         self.view.currentIndexChanged.connect(self.change_view)
-        def populate(field,result):
+        self.course_serial=0
+        self.term.currentIndexChanged.connect(self.term_changed)
+        def terms(result):
             if not self.closed:
-                for row in result['items']:field.addItem(row['title'],row['id'])
-        bridge.query('academic_terms',lambda r:populate(self.term,r),self.error)
-        bridge.query('list',lambda r:populate(self.course,r),self.error,type='course',limit=500)
+                for row in result['items']:self.term.addItem(row['title'],row['id'])
+        bridge.query('academic_terms',terms,self.error)
+        self.term_changed()
+
+    def term_changed(self):
+        self.course_serial+=1
+        serial=self.course_serial
+        scope=self.term.currentData() or 'all'
+        self.course.clear()
+        self.course.addItem('全部课程',None)
+        self.course.setEnabled(False)
+        def page(offset):
+            def loaded(result):
+                if self.closed or serial!=self.course_serial:return
+                for row in result['items']:self.course.addItem(row['title'],row['id'])
+                following=result.get('next_offset')
+                if following is not None and following>offset:
+                    page(following)
+                else:self.course.setEnabled(True)
+            def failed(error):
+                if not self.closed and serial==self.course_serial:
+                    self.course.setEnabled(True)
+                    self.error(error)
+            self.bridge.query('list',loaded,failed,type='course',limit=100,offset=offset,term_scope=scope)
+        page(0)
         self.search()
 
     def refresh_selected(self):

@@ -650,3 +650,24 @@ def test_review_cleanup_checks_snapshot_path_registration_and_reappearing_file(t
     path.unlink()
     cmd(core,'storage_file',args)
     with pytest.raises(BusinessError):core.query('get',id=e['id'])
+
+def test_storage_filters_keep_closed_course_and_file_type_in_recycle_bin(tmp_path):
+    core=Core(tmp_path/'data')
+    old,current=[cmd(core,'create_academic_term',{'title':label})['term']['id'] for label in ('Old','Current')]
+    def switch(before,after,selected):
+        state=core.query('academic_preview',from_term_id=before,course_ids=selected)
+        cmd(core,'switch_academic_term',dict(from_term_id=before,target_term_id=after,course_ids=selected,
+                                           keep_ids=[],preview_revision=state['revision']))
+    switch(None,old,[])
+    course=cmd(core,'create',dict(type='course',title='Closed',term_id=old))['entity']
+    source=tmp_path/'test.mp4';source.write_bytes(b'clip')
+    file=cmd(core,'import_asset',dict(owner_id=course['id'],path=str(source)))['entity']
+    switch(old,current,[course['id']])
+    filters=dict(term=old,course=course['id'],closed=True,extension='MP4',readable=False)
+    assert core.query('storage_files',**filters)['total']==1
+    cmd(core,'storage_file',dict(id=file['id'],version=file['version'],mode='trash',confirm=True))
+    assert core.query('storage_files',**filters)['total']==0
+    assert core.query('storage_files',trash=True,**filters)['items'][0]['entity_id']==file['id']
+    for mismatch in (dict(term=current),dict(extension='.pdf'),dict(closed=False),dict(readable=True),
+                     dict(duplicates=True),dict(orphan=True)):
+        assert not core.query('storage_files',trash=True,**(filters|mismatch))['total']

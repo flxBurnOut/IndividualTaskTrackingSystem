@@ -342,3 +342,27 @@ def test_bound_note_uses_one_full_markdown_preview_after_paging(app, monkeypatch
             preview.close()
         dialog.close()
         app.processEvents()
+
+def test_storage_reload_all_course_pages_for_term_and_ignore_late_page(app):
+    from management.gui_storage import StorageDialog
+    bridge=ControlledBridge()
+    dialog=StorageDialog(bridge)
+    try:
+        bridge.deliver('academic_terms',{'items':[{'title':'First','id':'old'},{'title':'Current','id':'now'}]})
+        stale=bridge.take('list')
+        assert stale['params']['term_scope']=='all'
+        dialog.term.setCurrentIndex(1)
+        query=bridge.take('list')
+        assert query['params']['term_scope']=='old'
+        query['callback']({'items':[{'title':'A','id':'a'}],'next_offset':1})
+        second=bridge.take('list')
+        assert second['params']['offset']==1 and second['params']['term_scope']=='old'
+        second['callback']({'items':[{'title':'B','id':'b'}],'next_offset':None})
+        stale['callback']({'items':[{'title':'X','id':'x'}]})
+        assert dialog.course.isEnabled() and [dialog.course.itemData(i) for i in range(3)]==[None,'a','b']
+        assert dialog.course.count()==3
+        dialog.course.setCurrentIndex(2)
+        dialog.term.setCurrentIndex(2)
+        assert dialog.course.count()==1 and dialog.course.currentData() is None
+        assert bridge.take('list')['params']['term_scope']=='now'
+    finally:dialog.close()

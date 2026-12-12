@@ -24,28 +24,24 @@ def page(core,c,p):
     offset,limit = p.get('offset',0),p.get('limit',40)
     if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=100:
         raise BusinessError('validation','每页可查看 1 至 100 个文件。')
-    if p.get('trash'):
-        total=c.execute('SELECT count(*) FROM storage_trash').fetchone()[0]
-        rows=c.execute("""SELECT t.*,e.title,e.version FROM storage_trash t JOIN entities e ON e.id=t.entity_id
-                          ORDER BY t.size DESC,t.entity_id LIMIT ? OFFSET ?""",(limit,offset))
-        return {'items':[dict(r) for r in rows],'total':total,'next_offset':offset+limit if offset+limit<total else None}
-    query="""WITH RECURSIVE owners(file,id) AS (
-        SELECT e.id,coalesce(json_extract(e.data,'$.source_owner_id'),e.parent_id) FROM entities e JOIN library_files f ON f.entity_id=e.id
-        UNION SELECT f.entity_id,l.source_id FROM library_files f JOIN links l ON l.target_id=f.entity_id
-        UNION SELECT f.entity_id,l.target_id FROM library_files f JOIN links l ON l.source_id=f.entity_id
+    source='storage_trash' if p.get('trash') else 'library_files'
+    query=f"""WITH RECURSIVE files AS (SELECT * FROM {source}), owners(file,id) AS (
+        SELECT e.id,coalesce(json_extract(e.data,'$.source_owner_id'),e.parent_id) FROM entities e JOIN files f ON f.entity_id=e.id
+        UNION SELECT f.entity_id,l.source_id FROM files f JOIN links l ON l.target_id=f.entity_id
+        UNION SELECT f.entity_id,l.target_id FROM files f JOIN links l ON l.source_id=f.entity_id
         UNION SELECT o.file,e.parent_id FROM owners o JOIN entities e ON e.id=o.id WHERE e.parent_id IS NOT NULL
         ), courses AS (SELECT o.file,e.id,e.title,a.term_id,h.course_id IS NOT NULL AS closed FROM owners o
         JOIN entities e ON e.id=o.id AND e.type='course' LEFT JOIN academic_members a ON a.entity_id=e.id
         LEFT JOIN academic_closures h ON h.course_id=e.id)
-        SELECT f.*,e.title,e.version,(SELECT count(*) FROM library_files s WHERE s.sha256=f.sha256) AS copies,
+        SELECT f.*,e.title,e.version,(SELECT count(*) FROM files s WHERE s.sha256=f.sha256) AS copies,
         NOT EXISTS(SELECT 1 FROM owners o WHERE o.file=e.id AND o.id IS NOT NULL) AS orphan,
         (SELECT json_group_array(json_object('id',id,'title',title,'term',term_id,'closed',closed))
-        FROM courses WHERE file=e.id) AS courses FROM library_files f JOIN entities e ON e.id=f.entity_id
-        WHERE e.archived=0 ORDER BY f.size DESC,f.relative_path,f.entity_id"""
+        FROM courses WHERE file=e.id) AS courses FROM files f JOIN entities e ON e.id=f.entity_id
+        WHERE e.archived=? ORDER BY f.size DESC,f.relative_path,f.entity_id"""
     items=[]
     total=0
     ext=str(p.get('extension') or '').strip().lower().lstrip('.')
-    for raw in c.execute(query):
+    for raw in c.execute(query,(int(bool(p.get('trash'))),)):
         row=dict(raw)
         suffix=Path(row['relative_path']).suffix.lower()
         courses=json.loads(row['courses'])
