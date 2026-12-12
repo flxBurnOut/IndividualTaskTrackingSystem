@@ -88,6 +88,10 @@ def test_long_review_owner_details_and_attendance_choices_fit_after_delivery(app
         'choices': [('attended', '已参加'), ('absent', '未参加'), ('cancelled', '课程取消'), ('asynchronous', '异步替代')]}])
     try:
         load(widget, bridge, value)
+        from PySide6.QtWidgets import QPushButton
+        assert widget.item_details['fixed-class'].isHidden()
+        next(b for b in widget.rows.findChildren(QPushButton) if b.text()=='详情').click()
+        assert not widget.item_details['fixed-class'].isHidden()
         for width in (1100, 540, 1100):
             widget.resize(width, 900)
             labels = [label for label in widget.rows.findChildren(QLabel) if label.text()]
@@ -397,7 +401,8 @@ def test_late_response_from_other_date_cannot_replace_current_day(page):
     bridge.deliver('daily_review', daily('2030-01-08'))
     bridge.deliver('daily_review', daily('2030-01-07'), first=True)
     assert widget.daily_data['date'] == '2030-01-08'
-    assert '2030-01-08' in widget.daily_heading.text()
+    assert widget.date_editor.date().toString('yyyy-MM-dd')=='2030-01-08'
+    assert widget.daily_heading.text()=='Synthetic daily plan'
 
 
 def test_date_switch_preserves_each_dates_unsaved_choices(page):

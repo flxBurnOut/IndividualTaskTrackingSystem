@@ -1,6 +1,6 @@
 """A small home dashboard: today's position, this week and actionable warnings."""
 from __future__ import annotations
-from PySide6.QtCore import QEvent,Signal,Qt,QTimer
+from PySide6.QtCore import QDate,QTime,QEvent,Signal,Qt,QTimer
 from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QBoxLayout,QFrame,QScrollArea,QLabel,QLayout,QProgressBar,QPushButton,QGridLayout,QSizePolicy
 from .gui_workspace import plain_label,make_button,clear_layout
 from .gui_charts import CoverageChart
@@ -22,9 +22,25 @@ class DashboardPage(QScrollArea):
         self._layout_timer.timeout.connect(self._apply_metric_layout)
         if on_chart_settings:self.chart_settings_requested.connect(on_chart_settings)
         self.setWidgetResizable(True);self.setFrameShape(QFrame.Shape.NoFrame)
-        body=QWidget();self.body=QVBoxLayout(body);self.body.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize);self.body.setContentsMargins(0,0,10,12);self.body.setSpacing(18);self.setWidget(body)
+        body=QWidget();self.body=QVBoxLayout(body);self.body.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize);self.body.setContentsMargins(0,0,10,12);self.body.setSpacing(12);self.setWidget(body)
         hero=QHBoxLayout();texts=QVBoxLayout();self.date=plain_label('正在读取今天…','DashboardDate');self.position=plain_label('','DashboardWeek');texts.addWidget(self.date);texts.addWidget(self.position);hero.addLayout(texts,1)
         hero.addWidget(make_button('查看今天',lambda:self.open_today(self.day),True));self.body.addLayout(hero)
+        self.priority = QFrame()
+        self.priority.setObjectName('PlanCard')
+        priority = QGridLayout(self.priority)
+        priority.setContentsMargins(16,12,16,12)
+        priority.setVerticalSpacing(4)
+        priority.setHorizontalSpacing(16)
+        self.up_next = ReadingLabel('正在读取安排…','SectionHeading')
+        self.deadline = ReadingLabel('', 'SectionHeading')
+        self.due_counts = ReadingLabel('', 'Quiet')
+        self.up_next_time = ReadingLabel('接下来', 'Quiet')
+        priority.addWidget(self.up_next_time,0,0)
+        priority.addWidget(self.up_next,1,0)
+        priority.addWidget(self.due_counts,0,1)
+        priority.addWidget(self.deadline,1,1)
+        priority.setColumnStretch(0,1);priority.setColumnStretch(1,1)
+        self.body.addWidget(self.priority)
         self.metric_panel=QWidget();self.metric_panel.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Minimum)
         self.metric_grid=QGridLayout(self.metric_panel);self.metric_grid.setContentsMargins(0,0,0,0);self.metric_grid.setSpacing(18)
         self.metric_grid.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
@@ -162,7 +178,34 @@ class DashboardPage(QScrollArea):
             if self.past_toggle.isChecked():self.load_past()
         self.bridge.query('dashboard',loaded,lambda e:self.error.emit(e) if not self.dead and generation==self.generation else None)
 
+    def render_priority(self,r):
+        from .gui_today import next_plan_item
+        plan=r['plan']
+        date=r.get('date') or self.day
+        day=QDate.fromString(date,'yyyy-MM-dd')
+        item=next_plan_item(plan.get('agenda',[]),day,QDate.currentDate(),QTime.currentTime())
+        self.up_next_time.setText('接下来' + (' · '+item['start'] if item and item.get('start') else ''))
+        if item:
+            title=item.get('display_title') or item['title']
+        elif not plan.get('can_review',plan.get('has_plan')):
+            title='还没有安排，可到今天页添加'
+        elif plan['summary'].get('unreported'):
+            title='尚有结果待核对'
+        else:
+            title='暂无后续安排'
+        self.up_next.setText(title)
+        warnings=r['warnings']
+        cats=warnings.get('category_counts',{})
+        self.due_counts.setText(f"今日到期 {cats.get('today',0)} · 过期待核对 {warnings['counts']['past']}")
+        first=next((v for v in warnings['items'] if v.get('due_date')),None)
+        if first:
+            self.deadline.setText((first.get('display_title') or first['title'])+
+                                  (' · '+first['due_date'] if first['due_date']!=date else ''))
+        else:
+            self.deadline.setText('有日期待核对' if cats.get('unknown') else '暂无临近截止事项')
+
     def render(self,r):
+        self.render_priority(r)
         self.result=r
         self.date.setText(r['date_label']+'  '+r['weekday']);self.position.setText((r['week_label'] if r['periods'] else '本周')+'  ·  '+r['week_start'][5:]+' — '+r['week_end'][5:])
         self.position.setToolTip('\n'.join(p['title']+'：'+p['label'] for p in r['periods']))
@@ -197,8 +240,8 @@ class DashboardPage(QScrollArea):
         clear_layout(self.alerts)
         for item in r['warnings']['items']:self.warning_row(self.alerts,item)
         if not r['warnings']['items']:self.alerts.addWidget(plain_label('当前没有进入已配置警戒范围的事项。','Quiet'))
-        self.alert_title.setText('当前需要留意 · '+str(counts['current'])+' 项');self.all_alerts.setVisible(r['warnings'].get('next_offset') is not None)
-        self.past_toggle.setText(('收起' if self.past_toggle.isChecked() else '展开')+'已过节点的警戒 · '+str(counts['past'])+' 项');self.past_toggle.setVisible(counts['past']>0)
+        self.alert_title.setText('当前需要留意（不含过期） · '+str(counts['current'])+' 项');self.all_alerts.setVisible(r['warnings'].get('next_offset') is not None)
+        self.past_toggle.setText(('收起' if self.past_toggle.isChecked() else '展开')+'过期待核对 · '+str(counts['past'])+' 项');self.past_toggle.setVisible(counts['past']>0)
         if not counts['past']:self.past_toggle.setChecked(False);self.past_box.hide()
         clear_layout(self.owner_rows)
         for owner in r['owners']:
@@ -250,6 +293,8 @@ class DashboardPage(QScrollArea):
         row.addSpacing(10);layout.addLayout(row)
 
     def load_past(self,*_,offset=0):
+        count=self.result.get('warnings',{}).get('counts',{}).get('past',0)
+        self.past_toggle.setText(('收起' if self.past_toggle.isChecked() else '展开')+f'过期待核对 · {count} 项')
         self.past_generation+=1;request=self.past_generation
         self.past_box.setVisible(self.past_toggle.isChecked())
         self._relayout_metric_cards()

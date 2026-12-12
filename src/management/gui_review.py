@@ -342,8 +342,8 @@ class ReviewPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.header_actions = ActionRow()
         top = self.header_actions
-        self.header_title = QLabel('复盘')
-        self.header_title.setObjectName('DialogHeading')
+        self.header_title = QLabel('复盘日期')
+        self.header_title.setObjectName('Quiet')
         top.addWidget(self.header_title)
         self.date_editor = QDateEdit(QDate.fromString(self._date, 'yyyy-MM-dd'))
         install_calendar(self.date_editor)
@@ -380,6 +380,7 @@ class ReviewPage(QWidget):
         day_layout = self.day_layout = QVBoxLayout(self.daily_body)
         day_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.daily_heading = QLabel('正在等待读取计划')
+        self.daily_heading.setTextFormat(Qt.TextFormat.PlainText)
         self.daily_heading.setWordWrap(True)
         day_layout.addWidget(self.daily_heading)
         self.notice = QLabel()
@@ -411,12 +412,9 @@ class ReviewPage(QWidget):
         self.daily_chart_title.setObjectName('SectionHeading')
         self.daily_chart_tools.addWidget(self.daily_chart_title)
         self.daily_chart_tools.addWidget(self.daily_chart_button)
-        day_layout.addWidget(self.daily_chart_tools)
-        day_layout.addWidget(self.daily_chart)
         self.saved_hint = QLabel('上图是已保存的反馈。未选择的项目保持未反馈，不会自动算作未完成。')
         self.saved_hint.setWordWrap(True)
         self.saved_hint.setObjectName('Hint')
-        day_layout.addWidget(self.saved_hint)
         self.rows = QWidget()
         self.rows_layout = QVBoxLayout(self.rows)
         self.rows_layout.setContentsMargins(0, 0, 0, 0)
@@ -439,6 +437,9 @@ class ReviewPage(QWidget):
         self.confirm_actions.addWidget(self.confirm_button)
         self.confirm_actions.addWidget(self.reload_button)
         day_layout.addWidget(self.confirm_actions)
+        day_layout.addWidget(self.daily_chart_tools)
+        day_layout.addWidget(self.daily_chart)
+        day_layout.addWidget(self.saved_hint)
         day_layout.addStretch()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -664,7 +665,7 @@ class ReviewPage(QWidget):
         return error.get('message', '暂时无法读取，请重试。') if isinstance(error, dict) else str(error)
 
     def _clear_rows(self):
-        self.item_buttons, self.item_labels = {}, {}
+        self.item_buttons, self.item_labels, self.item_details = {}, {}, {}
         while self.rows_layout.count():
             item = self.rows_layout.takeAt(0)
             if item.widget():
@@ -684,13 +685,14 @@ class ReviewPage(QWidget):
         self.daily_chart_tools.setVisible(has_plan)
         self.saved_hint.setVisible(has_plan)
         if not known:
-            self.daily_heading.setText(self._date + ' · 正在读取计划')
+            self.daily_heading.setText('正在读取计划')
         elif not has_plan:
-            self.daily_heading.setText(self._date + ' · 缺少每日计划')
+            self.daily_heading.setText('缺少每日计划')
             self.notice.setText('这一天没有每日计划，无法按计划逐项复核。仍可选择任务或日程记录实际情况，也可以保存文字小结；不会补造计划或把缺计划记为失败。')
         else:
             plan = value.get('plan') or {}
-            self.daily_heading.setText(self._date + ' · ' + (plan.get('title') or '当天固定安排'))
+            title=plan.get('title') or '当天固定安排'
+            self.daily_heading.setText('当日安排' if title==self._date+' 的计划' else title)
             self.daily_chart.set_summary(value.get('summary') or {}, denominator='当日计划事项及固定安排；完成与出勤分别记录')
             items = value.get('items') or []
             if not items:
@@ -707,37 +709,55 @@ class ReviewPage(QWidget):
         card = QFrame()
         card.setObjectName('ReviewItem')
         layout = QVBoxLayout(card)
-        layout.setSpacing(5)
+        layout.setContentsMargins(12,8,12,8)
+        layout.setSpacing(4)
+        heading=QHBoxLayout()
+        layout.addLayout(heading)
         title = QLabel(item.get('display_title') or item.get('title') or '未命名项目')
         title.setWordWrap(True)
         title.setTextFormat(Qt.TextFormat.PlainText)
         font = title.font()
         font.setBold(True)
         title.setFont(font)
-        layout.addWidget(title)
+        heading.addWidget(title,1)
+        details=QWidget()
+        more=QVBoxLayout(details)
+        more.setContentsMargins(0,2,0,3)
         if item.get('owner_label'):
-            owner = QLabel(item['owner_label']); owner.setObjectName('StatusPill'); owner.setTextFormat(Qt.TextFormat.PlainText); owner.setWordWrap(True); layout.addWidget(owner)
+            owner=QLabel(item['owner_label'])
+            owner.setWordWrap(True)
+            owner.setObjectName('Hint')
+            owner.setTextFormat(Qt.TextFormat.PlainText)
+            more.addWidget(owner)
         if item.get('completion_gate'):
-            gate = QLabel(('记录说明：' if item.get('fixed_schedule') else '完成条件：') + str(item['completion_gate']))
+            gate=QLabel(('记录说明：' if item.get('fixed_schedule') else '完成条件：')+str(item['completion_gate']))
             gate.setWordWrap(True)
             gate.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(gate)
+            more.addWidget(gate)
+        if more.count():
+            expand=QPushButton('详情')
+            expand.setCheckable(True)
+            expand.setObjectName('QuietButton')
+            expand.setAccessibleName('详情 · '+title.text())
+            expand.toggled.connect(details.setVisible)
+            expand.toggled.connect(lambda checked,b=expand:b.setText('收起' if checked else '详情'))
+            heading.addWidget(expand)
+        layout.addWidget(details)
+        details.hide()
+        self.item_details[target]=details
         detail = []
         if item.get('fixed_schedule') and not item.get('can_review') and not item.get('target_archived'):detail.append('尚未开始，到时可记录实际情况')
         if item.get('start') and item.get('end'):
             detail.append(str(item['start']) + '–' + str(item['end']))
         if item.get('planned_minutes') is not None:
             detail.append('计划估时 ' + str(item['planned_minutes']) + ' 分钟')
-        if detail:
-            label = QLabel(' · '.join(detail))
-            label.setObjectName('Hint')
-            label.setWordWrap(True)
-            layout.addWidget(label)
         status = QLabel()
+        status.setTextFormat(Qt.TextFormat.PlainText)
         status.setWordWrap(True)
         status.setObjectName('Hint')
-        layout.addWidget(status)
+        status.setProperty('summary', ' · '.join([('出勤' if item.get('review_dimension')=='attendance' else '任务'),*detail]))
         choices = ActionRow()
+        choices.addWidget(status)
         buttons = {}
         for result, label in item.get('choices', [('done', '完成'), ('incomplete', '未完成')]):
             button = QPushButton(label)
@@ -777,7 +797,9 @@ class ReviewPage(QWidget):
             label = '原计划对象暂不可用 · ' + label
         if item.get('catchup_task_id'):
             label += ' · '+('补课已完成，原出勤不变' if (item.get('catchup_progress') or {}).get('completion_confirmed') else '已关联补课事项')
-        self.item_labels[target].setText(label)
+        status=self.item_labels[target]
+        status.setText(status.property('summary')+' · '+label)
+        status.setMinimumWidth(min(360, status.fontMetrics().horizontalAdvance(status.text()) + 12))
         for result, button in self.item_buttons[target].items():
             button.setChecked(selected == result)
             button.setEnabled(self._submitting_date is None and self._date not in self._conflicts and item.get('can_review', True))
