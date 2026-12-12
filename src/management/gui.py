@@ -254,7 +254,10 @@ class MainWindow(QMainWindow):
         self.brand_icon = QLabel()
         self.brand_icon.setObjectName("AppMark")
         brand_row.addWidget(self.brand_icon)
-        brand_row.addWidget(plain_label("个人事务", "Brand"), 1)
+        brand = plain_label("个人事务", "Brand")
+        brand.setAccessibleName(APP_NAME)
+        brand.setToolTip(APP_NAME)
+        brand_row.addWidget(brand, 1)
         side.addLayout(brand_row)
         side.addSpacing(14)
         self.nav_buttons = {}

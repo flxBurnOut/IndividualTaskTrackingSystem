@@ -94,7 +94,10 @@ def test_codex_connection_entry_stays_visible_across_all_enabled_states(app, win
 
 def test_empty_five_navigation_and_form_create(app, window):
     assert '个人事务管理' in window.windowTitle() and 'Beta' not in window.windowTitle()
-    assert any(label.text() == '个人事务工作台' for label in window.findChildren(QLabel))
+    brand = window.navigation_sidebar.findChild(QLabel, 'Brand')
+    assert brand.isVisibleTo(window) and brand.text() == '个人事务'
+    assert brand.accessibleName() == '个人事务管理'
+    assert not window.brand_icon.pixmap().isNull()
     assert [b.text().split("  ")[0] for b in window.nav_buttons.values()] == ["总览", "今天", "任务", "项目与课程", "复盘"]
     assert not window.today_page.has_plan
     assert Client(window.data_dir, autostart=False).query("state")["counts"] == {}
