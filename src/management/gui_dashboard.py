@@ -95,6 +95,12 @@ class DashboardPage(QScrollArea):
             self.metric_grid.invalidate()
             required=max(self.metric_grid.minimumSize().height(),self.metric_grid.totalHeightForWidth(max(1,self.metric_panel.width())))
             self.metric_panel.setMinimumHeight(required);self.metric_panel.updateGeometry()
+            # Re-evaluate the stacked alert sections after their wrapped text
+            # has received the new column width, including the expanded history.
+            for panel in (self.alert_box,self.past_box,self.attention_section,self.owner_section,self.details_panel):
+                panel.layout().invalidate()
+                panel.layout().activate()
+                panel.updateGeometry()
             self.body.invalidate();self.body.activate();self.metric_grid.activate()
             self.widget().updateGeometry()
         finally:self._relayout_active=False

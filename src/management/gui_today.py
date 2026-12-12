@@ -2,13 +2,33 @@
 from __future__ import annotations
 import copy
 import uuid
-from PySide6.QtCore import QDate, QEvent, Qt, Signal, QTimer
+from PySide6.QtCore import QDate, QTime, QEvent, Qt, Signal, QTimer
 from PySide6.QtWidgets import QDateEdit, QDialog, QDialogButtonBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget, QSizePolicy, QLayout
 from .gui_workspace import CountProgress, clear_layout, make_button, plain_label
 from .gui_layout import ActionRow, ReadingLabel
 
 WARNING_CATEGORIES = [('all', '全部需要留意'), ('today', '今天到期'), ('past', '已过日期，结果待核对'), ('upcoming', '近期提醒'), ('unknown', '日期待确认')]
 from .gui_write_state import UNKNOWN_WRITES, DAY_WRITE_REJECTIONS as REJECTED_WRITES, write_result_unknown
+
+
+def next_plan_item(items, day, today, now):
+    """Keep the user's sequence for untimed work. Elapsed time is never feedback."""
+    if day < today:
+        return None
+    candidates = []
+    for item in items:
+        if item.get('reported') or item.get('result') or item.get('target_archived'):
+            continue
+        start = QTime.fromString(str(item.get('start','')), 'HH:mm')
+        end = QTime.fromString(str(item.get('end','')), 'HH:mm')
+        if not start.isValid():
+            if not candidates:
+                return item
+            break
+        if day == today and start < now and not (end.isValid() and (now < end or end < start)):
+            continue
+        candidates.append((start,item))
+    return min(candidates,key=lambda pair:pair[0])[1] if candidates else None
 
 
 class DayTaskPicker(QDialog):
@@ -79,7 +99,7 @@ class TodayPage(QWidget):
         self.quick_day = None
         self.past_warnings = None
         self.past_warning_offset = 0
-        self.past_expanded = True
+        self.past_expanded = False
         self.bridge, self.on_plan, self.on_manual, self.on_review, self.on_task = bridge, on_plan, on_manual, on_review, on_task
         self.on_changed = on_changed
         self.dialogs = []
@@ -100,10 +120,8 @@ class TodayPage(QWidget):
         self._rendered_events = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(20)
-        self.date_heading = plain_label("", "TodayDateHeading")
-        font = self.date_heading.font(); font.setPointSize(22); font.setBold(True); self.date_heading.setFont(font)
-        outer.addWidget(self.date_heading)
+        outer.setSpacing(9)
+        self.date_heading = plain_label("", "SectionHeading")
         self.compact_controls = ActionRow(self)
         row = self.compact_controls
         previous = make_button("‹", lambda: self.date.setDate(self.date.date().addDays(-1)))
@@ -114,6 +132,7 @@ class TodayPage(QWidget):
         self.date.setDisplayFormat("yyyy 年 M 月 d 日")
         self.date.dateChanged.connect(self.refresh)
         row.addWidget(self.date)
+        row.addWidget(self.date_heading)
         following = make_button("›", lambda: self.date.setDate(self.date.date().addDays(1)))
         following.setFixedWidth(35)
         row.addWidget(following)
@@ -122,7 +141,6 @@ class TodayPage(QWidget):
         self.timetable_button = make_button("每周课表", lambda: on_timetable(self.date_iso()) if on_timetable else None)
         row.addWidget(self.timetable_button)
         self.manual_button = make_button("详细安排…", lambda: self.on_manual(self.date_iso()) if self.on_manual else None)
-        self.manual_button.setMinimumHeight(44)
         row.addWidget(self.manual_button)
         self.plan_button = make_button("请助手给建议", self.request_plan)
         self.plan_button.hide()
@@ -146,7 +164,8 @@ class TodayPage(QWidget):
         self.review_note = self._reading_label('', 'Quiet'); self.review_note.hide(); outer.addWidget(self.review_note)
         self.review_retry = make_button('核对上次保存', self.retry_review); self.review_retry.hide(); outer.addWidget(self.review_retry, alignment=Qt.AlignmentFlag.AlignLeft)
         self.habits_button=make_button('日常习惯 · 查看提醒、自动待办与安排偏好',lambda:on_habits() if on_habits else None)
-        self.habits_button.setObjectName('HabitsSummary');self.habits_button.setMinimumHeight(44);outer.addWidget(self.habits_button)
+        self.habits_button.setObjectName('HabitsSummary')
+        self.habits_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -158,9 +177,9 @@ class TodayPage(QWidget):
         self.plan_box = QFrame()
         self.plan_box.setObjectName("PlanCard")
         self.plan_layout = QVBoxLayout(self.plan_box)
-        self.plan_layout.setContentsMargins(24, 23, 24, 23)
+        self.plan_layout.setContentsMargins(16, 12, 16, 14)
         self.action_column = QWidget(); self.action_layout = QVBoxLayout(self.action_column)
-        self.action_layout.setContentsMargins(0, 0, 0, 0); self.action_layout.setSpacing(22)
+        self.action_layout.setContentsMargins(0, 0, 0, 0); self.action_layout.setSpacing(12)
         self.action_layout.addWidget(self.plan_box)
         self.events_box = QWidget()
         self.events_layout = QVBoxLayout(self.events_box)
@@ -176,9 +195,15 @@ class TodayPage(QWidget):
         self.attention_layout = QVBoxLayout(self.attention_box)
         self.attention_layout.setContentsMargins(18, 18, 18, 18)
         self.attention_layout.setSpacing(9)
-        self.columns = QGridLayout(); self.columns.setHorizontalSpacing(22); self.columns.setVerticalSpacing(22)
-        self.columns.addWidget(self.attention_box, 0, 0, alignment=Qt.AlignmentFlag.AlignTop)
-        self.columns.addWidget(self.action_column, 0, 1, alignment=Qt.AlignmentFlag.AlignTop)
+        self.reminder_column = QWidget()
+        side = QVBoxLayout(self.reminder_column)
+        side.setContentsMargins(0,0,0,0)
+        side.setSpacing(12)
+        side.addWidget(self.attention_box)
+        side.addWidget(self.habits_button)
+        self.columns = QGridLayout()
+        self.columns.setHorizontalSpacing(14)
+        self.columns.setVerticalSpacing(14)
         self.body.addLayout(self.columns)
         self.warning_category = QComboBox()
         self.warning_category.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -218,10 +243,12 @@ class TodayPage(QWidget):
         wide = self.width() >= max(1000, self.fontMetrics().height() * 54)
         if wide == self._wide_columns: return
         self._wide_columns = wide
-        self.columns.removeWidget(self.attention_box); self.columns.removeWidget(self.action_column)
-        self.columns.addWidget(self.attention_box, 0, 0, alignment=Qt.AlignmentFlag.AlignTop)
-        self.columns.addWidget(self.action_column, 0 if wide else 1, 1 if wide else 0, alignment=Qt.AlignmentFlag.AlignTop)
-        self.columns.setColumnStretch(0, 2 if wide else 1); self.columns.setColumnStretch(1, 3 if wide else 0)
+        self.columns.removeWidget(self.action_column)
+        self.columns.removeWidget(self.reminder_column)
+        self.columns.addWidget(self.action_column, 0, 0, alignment=Qt.AlignmentFlag.AlignTop)
+        self.columns.addWidget(self.reminder_column, 0 if wide else 1, 1 if wide else 0, alignment=Qt.AlignmentFlag.AlignTop)
+        self.columns.setColumnStretch(0, 2 if wide else 1)
+        self.columns.setColumnStretch(1, 1 if wide else 0)
 
     def apply_visual_style(self, selected=None):
         """Older callers may request a profile; the current layout stays intact."""
@@ -242,7 +269,7 @@ class TodayPage(QWidget):
 
     def update_date_heading(self):
         day = self.date.date()
-        self.date_heading.setText(day.toString("yyyy 年 M 月 d 日") + "  ·  星期" + "一二三四五六日"[day.dayOfWeek()-1])
+        self.date_heading.setText("星期" + "一二三四五六日"[day.dayOfWeek()-1])
         if not self.quick_uncertain:
             self.quick_button.setText('添加到 ' + day.toString('M 月 d 日'))
 
@@ -270,7 +297,7 @@ class TodayPage(QWidget):
         if self.warning_date != day:
             self.warning_date, self.warning_offset = day, 0
             self.tasks_offset = 0
-            self.past_warning_offset = 0; self.past_warnings = None; self.past_expanded = True
+            self.past_warning_offset = 0; self.past_warnings = None; self.past_expanded = self.warning_category.currentData() == 'past'
             self.warning_result = None; self.today_result = None; self.review_result = None
             self.render_attention(); self.render_plan(None)
             self.daily_tasks_result = None
@@ -311,7 +338,7 @@ class TodayPage(QWidget):
             self.render_tasks(result)
         def habits_loaded(result):
             if not self.dead and generation==self.generation:
-                self.habits_button.setText('日常习惯 · '+result['summary_text']+'  ›')
+                self.habits_button.setText('日常习惯 · '+result['summary_text'].replace(' · ',chr(10)))
                 self.habits_button.setToolTip(result.get('gap') or '查看实际作用、启用状态和下次触发时间。')
         self.bridge.query('habits_overview',habits_loaded,failed,compact=True)
         self.bridge.query("daily_tasks", tasks_loaded, failed, date=day, limit=10, offset=self.tasks_offset)
@@ -456,7 +483,8 @@ class TodayPage(QWidget):
         if empty:
             self.plan_layout.setContentsMargins(0, 8, 0, 12)
         else:
-            self.plan_layout.setContentsMargins(24, 23, 24, 23)
+            self.plan_layout.setContentsMargins(16, 12, 16, 14)
+        self.plan_layout.setSpacing(5)
         if not result:
             self.plan_layout.addWidget(plain_label("今天的安排", "SectionHeading"))
             self.plan_layout.addWidget(plain_label("正在读取当天计划…", "Quiet"))
@@ -476,7 +504,10 @@ class TodayPage(QWidget):
             return
         plan = result.get("plan") or {}
         header = QHBoxLayout()
-        heading = plain_label(plan.get("title") or "当天固定安排", "CardTitle")
+        title = plan.get("title") or "当天固定安排"
+        if title == self.date_iso() + " 的计划":
+            title = '今天的安排' if self.date.date()==QDate.currentDate() else '当天安排'
+        heading = self._reading_label(title, "SectionHeading")
         header.addWidget(heading, 1)
         mode = {"standard": "常规", "low_state": "低精力", "no_precise_time": "按先后", "rest": "休息"}.get(plan.get("mode"), "")
         if mode:
@@ -485,8 +516,9 @@ class TodayPage(QWidget):
         items = result.get("items", [])
         if not items:
             self.plan_layout.addWidget(plain_label("今天以休息为主。" if plan.get("mode") == "rest" else "这份计划没有安排任务条目。", "Body"))
+        next_item = next_plan_item(items, self.date.date(), QDate.currentDate(), QTime.currentTime())
         for item in items:
-            self.plan_layout.addWidget(self.plan_row(item))
+            self.plan_layout.addWidget(self.plan_row(item, upcoming=item is next_item))
         summary = result.get("summary", {})
         if items:
             self.progress = CountProgress(reveal_scope=self, reveal_key=('today', self.date_iso()))
@@ -500,17 +532,25 @@ class TodayPage(QWidget):
         self.plan_layout.addWidget(self._reading_label("直接标记即保存；每日复盘会同步显示同一份记录。", "Quiet"))
         self._compact_actions(self.plan_layout, [make_button("前往复盘", lambda: self.on_review(self.date_iso()) if self.on_review else None)])
 
-    def plan_row(self, item):
+    def plan_row(self, item, *, upcoming=False):
         row = QFrame()
-        row.setObjectName("TimelineRow")
-        layout = QVBoxLayout(row)
-        layout.setContentsMargins(0, 16, 0, 16)
-        layout.setSpacing(18)
+        row.setObjectName('NextPlanRow' if upcoming else 'TimelineRow')
+        holder = QHBoxLayout(row)
+        holder.setContentsMargins(10, 8, 8, 8)
+        holder.setSpacing(14)
         start, end = item.get("start"), item.get("end")
+        time_box = QVBoxLayout()
+        time_box.setAlignment(Qt.AlignmentFlag.AlignTop)
         clock = plain_label((str(start) + ("\n" + str(end) if end else "")) if start else "按先后", "TimeLabel")
-        meta = ActionRow(); meta.addWidget(clock)
-        dot = plain_label("●", "DoneDot" if item.get("result") == "done" else "WaitingDot")
-        meta.addWidget(dot); layout.addWidget(meta)
+        time_box.addWidget(clock)
+        if upcoming:
+            time_box.addWidget(plain_label('下一项','NextPlanLabel'))
+        elif item.get('result'):
+            time_box.addWidget(plain_label('已反馈','TimeLabel'))
+        holder.addLayout(time_box)
+        layout = QVBoxLayout()
+        layout.setSpacing(4)
+        holder.addLayout(layout, 1)
         title = self._reading_label(item.get("display_title") or item.get("title", "计划事项"), 'SectionHeading')
         layout.addWidget(title)
         details = [item["owner_label"]] if item.get("owner_label") else []
@@ -681,17 +721,21 @@ class TodayPage(QWidget):
         reminders = (self.today_result or {}).get("notifications", [])
         unknowns = (self.today_result or {}).get("unknowns", [])
         self.attention_box.show()
-        self._compact_actions(self.attention_layout, [
-            self._reading_label('当前警戒 · 需要留意', 'CurrentWarningTitle'),
-            make_button('跳到当天任务 ↓', lambda: self.scroll.ensureWidgetVisible(self.plan_box, 0, 20)),
-        ])
         category_counts = result.get('category_counts')
+        self.attention_layout.addWidget(self._reading_label('当前警戒 · 需要留意', 'CurrentWarningTitle'))
+        if category_counts is not None:
+            summary = self._reading_label(f"今日到期 {category_counts.get('today',0)} · 过期待核对 {category_counts.get('past',0)}", 'Quiet')
+            self.attention_layout.addWidget(summary)
+        all_items = self.warning_category.currentData() == 'all'
+        if all_items and any(i.get('category',i.get('group'))=='past' for i in notices):
+            caption='收起过期事项' if self.past_expanded else '展开过期事项'
+            self.attention_layout.addWidget(make_button(caption,self.toggle_past))
         self.warning_category.blockSignals(True)
         for index, (key, caption) in enumerate(WARNING_CATEGORIES):
             count = sum(category_counts.values()) if key == 'all' and category_counts is not None else (category_counts or {}).get(key)
             self.warning_category.setItemText(index, caption + (f'（{count}）' if count is not None else ''))
         self.warning_category.blockSignals(False)
-        self.attention_layout.addWidget(self._reading_label('查看类别', 'Quiet'))
+        self.warning_category.setAccessibleName('查看类别')
         self.attention_layout.addWidget(self.warning_category); self.warning_category.show()
         if self.warning_result is None:
             self.attention_layout.addWidget(self._reading_label('正在读取需要留意的事项…', 'Quiet'))
@@ -704,6 +748,8 @@ class TodayPage(QWidget):
             labels = dict(WARNING_CATEGORIES)
             for item in notices:
                 key = item.get('category') or ('past' if item.get('group') == 'past' else 'unknown' if not item.get('due_date') else 'today' if item['due_date'] == self.date_iso() else 'upcoming')
+                if key == 'past' and all_items and not self.past_expanded:
+                    continue
                 if key != category:
                     category = key; self.attention_layout.addWidget(self._reading_label(labels.get(key, '需要留意'), 'SectionHeading'))
                 self.attention_layout.addWidget(self.warning_card(item, key == 'past'))
@@ -738,7 +784,12 @@ class TodayPage(QWidget):
         if len(reminders)>3 and not self.show_all_reminders:
             self.attention_layout.addWidget(make_button(f"展开其余 {len(reminders)-3} 条近期提醒", self.expand_reminders), alignment=Qt.AlignmentFlag.AlignLeft)
 
+    def toggle_past(self):
+        self.past_expanded = not self.past_expanded
+        self.render_attention()
+
     def change_warning_category(self):
+        self.past_expanded = self.warning_category.currentData() == 'past'
         self.warning_offset = 0; self.warning_result = None; self.refresh()
 
     def set_warning_page(self, offset):

@@ -90,11 +90,14 @@ def test_recovery_stale_write_preserves_quantity_without_overwriting_new_feedbac
     finally:dispose(app,dialog)
 
 
-def test_historical_warnings_are_visible_by_default_and_old_day_callback_is_ignored(app):
+def test_historical_warnings_expand_on_request_and_old_day_callback_is_ignored(app):
     bridge=ControlledBridge();page=TodayPage(bridge);page.set_date('2030-01-07')
     try:
         bridge.deliver('warnings',{'items':[{'title':'Upcoming exam','reason':'In two days','category':'upcoming'}, {'title':'Previous unknown outcome','reason':'Result needs checking','category':'past'}],'counts':{'current':1,'past':8},'category_counts':{'today':0,'past':8,'upcoming':1,'unknown':0},'total':9},group='all')
-        assert 'Upcoming exam' in words(page.attention_box) and page.past_expanded
+        assert 'Upcoming exam' in words(page.attention_box) and not page.past_expanded
+        assert '过期待核对 8' in words(page.attention_box) and 'Previous unknown outcome' not in words(page.attention_box)
+        page.toggle_past()
+        assert page.past_expanded
         assert 'Previous unknown outcome' in words(page.attention_box)
         assert not any(q['params'].get('group')=='past' for q in bridge.queries)
         page.warning_category.setCurrentIndex(page.warning_category.findData('past'));old=bridge.take('warnings',category='past')
@@ -146,3 +149,16 @@ def test_today_and_recovery_late_replies_ignore_destroyed_widgets(app):
         request['callback']({})
     bridge=ControlledBridge();dialog=RecoveryProgressDialog(bridge,{'id':'t','title':'Tutorial 4','type':'task','version':1,'data':{}})
     request=bridge.take('recovery_summary');dispose(app,dialog);request['callback']({'items':[]})
+
+def test_next_item_uses_real_time_or_user_order_and_never_infers_feedback():
+    from management.gui_today import next_plan_item
+    from PySide6.QtCore import QTime
+    day=QDate(2030,1,7)
+    now=QTime(10,20)
+    timed=[{'start':'13:00'},{'start':'09:00','end':'09:45'},{'start':'10:30'},{'start':'10:25','result':'done'}]
+    assert next_plan_item(timed,day,day,now) is timed[2]
+    assert next_plan_item(timed,day.addDays(-1),day,now) is None
+    assert next_plan_item(timed,day.addDays(1),day,now) is timed[1]
+    ordered=[{'title':'First'},{'title':'Second'}]
+    assert next_plan_item(ordered,day,day,now) is ordered[0]
+    assert all('result' not in i and 'start' not in i for i in ordered)

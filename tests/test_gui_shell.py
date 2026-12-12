@@ -210,12 +210,20 @@ def test_light_and_dark_appearance_share_data_and_live_editor(app_v2, shell, tmp
                     assert shell.grab().save(str(report / f'visual-glass-dashboard-details-{theme}.png'))
                     shell.dashboard_page.verticalScrollBar().setValue(0)
                 if section=='today':
+                    page=shell.today_page
+                    rows=[page.plan_layout.itemAt(i).widget() for i in range(page.plan_layout.count())]
+                    rows=[r for r in rows if r is not None and r.objectName() in ('TimelineRow','NextPlanRow')]
+                    assert len(rows)>=3
+                    assert page.plan_box.mapTo(shell,QPoint()).y()<=220
+                    first_title=rows[0].findChild(QLabel,'SectionHeading')
+                    assert first_title.mapTo(shell,QPoint()).y()<300
+                    assert rows[2].mapTo(page.scroll.viewport(),QPoint()).y()+rows[2].height()<=page.scroll.viewport().height()
                     shell.today_page.date.setDate(QDate.currentDate().addDays(1))
                     wait(app_v2,lambda:not shell.bridge.callbacks)
                     page=shell.today_page
                     # Switching from populated content must release its previous
                     # height, including a now-hidden warning or fixed schedule.
-                    sections=[page.attention_box,page.plan_box,page.events_box,page.tasks_box]
+                    sections=[page.plan_box,page.attention_box,page.events_box,page.tasks_box]
                     def sections_ready():
                         for widget in sections:
                             if widget.isHidden():continue
@@ -1594,12 +1602,12 @@ def test_stage_a_today_default_warning_columns_and_existing_task_picker(app_v2, 
         assert not page.attention_box.isHidden() and page.warning_category.currentData() == 'all'
         assert page.warning_result['total'] >= 8 and len(page.warning_result['items']) == 5
         assert page._wide_columns
-        left = page.attention_box.mapTo(page.scroll.widget(), QPoint())
-        right = page.action_column.mapTo(page.scroll.widget(), QPoint())
+        left = page.action_column.mapTo(page.scroll.widget(), QPoint())
+        right = page.attention_box.mapTo(page.scroll.widget(), QPoint())
         assert left.x() < right.x() and abs(left.y() - right.y()) <= 2
         shell.resize(1000, 900); settle_visuals(app_v2, shell)
         assert not page._wide_columns and not page.attention_box.isHidden()
-        assert page.action_column.mapTo(page.scroll.widget(), QPoint()).y() > page.attention_box.mapTo(page.scroll.widget(), QPoint()).y()
+        assert page.action_column.mapTo(page.scroll.widget(), QPoint()).y() < page.attention_box.mapTo(page.scroll.widget(), QPoint()).y()
         page.pick_button.click(); picker = page.dialogs[-1]
         wait(app_v2, lambda: not shell.bridge.callbacks)
         choices = [picker.items.item(i) for i in range(picker.items.count())]

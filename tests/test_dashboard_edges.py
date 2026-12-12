@@ -398,10 +398,11 @@ def test_today_warning_columns_stay_expanded_and_use_full_counts_without_losing_
         page.resize(1700, 1000); page.show(); app.processEvents()
         assert page.columns.getItemPosition(1)[:2] == (0, 1)
         assert .32 < page.attention_box.width() / (page.attention_box.width() + page.action_column.width()) < .48
-        assert page.attention_box.isVisible() and page.past_expanded
+        assert page.attention_box.isVisible() and not page.past_expanded
         assert page.warning_category.itemText(page.warning_category.findData('past')).endswith('（18）')
         assert any('尚未完整核查' in label.text() for label in page.attention_box.findChildren(QLabel))
-        assert not any('展开' in button.text() or '收起' in button.text() for button in page.attention_box.findChildren(QPushButton))
+        next(b for b in page.attention_box.findChildren(QPushButton) if b.text()=='展开过期事项').click()
+        assert page.past_expanded and any('结果尚待核对' in w.text() for w in page.attention_box.findChildren(QLabel))
         page.resize(660, 920); app.processEvents()
         assert page.columns.getItemPosition(1)[:2] == (1, 0)
         assert page.attention_box.isVisible() and page.quick_input.text() == 'Still writing this task'
