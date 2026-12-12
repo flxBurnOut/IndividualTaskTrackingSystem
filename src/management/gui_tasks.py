@@ -1,7 +1,7 @@
 """One paged task library shared by rapid capture and the expanded view."""
 import copy
 import uuid
-from PySide6.QtCore import Qt, Signal, QTimer
+from PySide6.QtCore import Qt, QSize, Signal, QTimer
 from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QComboBox, QTreeWidget, QTreeWidgetItem, QStackedWidget, QScrollArea, QFrame, QHeaderView, QStyledItemDelegate
 from .gui_workspace import make_button, clear_layout
@@ -30,6 +30,11 @@ class TaskRowDelegate(QStyledItemDelegate):
     """Reserve the actual action widget size, including font and theme changes."""
     def sizeHint(self,option,index):
         hint=super().sizeHint(option,index)
+        if index.column() in (2, 3):
+            lines = str(index.data() or '').splitlines() or ['']
+            metrics = option.fontMetrics
+            width = max(metrics.horizontalAdvance(line) for line in lines)
+            return QSize(width + 28, metrics.lineSpacing() * len(lines) + 14)
         if index.column()==4:
             widget=self.parent().indexWidget(index)
             if widget is not None:
@@ -147,8 +152,9 @@ class TasksPage(QWidget):
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4,QHeaderView.ResizeMode.ResizeToContents)
-        for index,width in ((1,138),(2,172),(3,86)):
-            self.items.setColumnWidth(index,width)
+        self.items.setColumnWidth(1,138)
+        for column in (2, 3):
+            header.setSectionResizeMode(column,QHeaderView.ResizeMode.ResizeToContents)
         self.items.itemDoubleClicked.connect(self.open_selected); self.items.itemSelectionChanged.connect(self.selection_changed)
         self.open_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), self.items)
         self.open_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); self.open_shortcut.activated.connect(self.open_selected)
@@ -276,7 +282,7 @@ class TasksPage(QWidget):
                 if not dates: dates.append('任务未填日期')
                 if task['in_plan']: dates.append('已在今天计划')
                 state = task.get('completion_state') or task.get('status')
-                item = QTreeWidgetItem([task.get('display_title') or task['title'], task['owner_label'], ' · '.join(dates), label_status(state)])
+                item = QTreeWidgetItem([task.get('display_title') or task['title'], task['owner_label'], '\n'.join(dates), label_status(state)])
                 item.setData(0, Qt.ItemDataRole.UserRole, task)
                 for column in range(4): item.setToolTip(column, item.text(column))
                 self.items.addTopLevelItem(item)

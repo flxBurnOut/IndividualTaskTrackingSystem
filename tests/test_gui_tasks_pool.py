@@ -519,6 +519,22 @@ def test_today_membership_before_pagination_and_inline_actions(app,tmp_path):
         assert page.result['total']==32 and len(bridge.commands)==1
         page.shortcuts['planned'].click();wait(app,lambda:bridge.pending==0)
         assert page.result['total']==4 and not page.row_buttons[task['id']][0].isEnabled()
+        from management.gui_theme import apply_appearance, current_appearance
+        original = current_appearance()
+        try:
+            apply_appearance(app, {**original, 'theme':'dark', 'font_size':20})
+            page.resize(825, 655)
+            for _ in range(4):
+                app.processEvents()
+            row = page.items.topLevelItem(0)
+            assert '截止 2031-03-02' in row.text(2) and '已在今天计划' in row.text(2)
+            metrics = page.items.fontMetrics()
+            lines = row.text(2).splitlines()
+            assert len(lines) == 2
+            assert max(metrics.horizontalAdvance(line) for line in lines) + 12 <= page.items.columnWidth(2)
+            assert page.items.visualItemRect(row).height() >= metrics.height()*len(lines)
+        finally:
+            apply_appearance(app, original)
         page.shortcuts['done'].click();wait(app,lambda:bridge.pending==0)
         assert page.result['total']==1 and page.selected()['id']==targets[0]['id']
     finally:dispose(app,page)

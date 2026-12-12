@@ -703,6 +703,13 @@ def test_text_is_complete_across_main_pages_and_secondary_windows(app_v2, shell,
         settle_visuals(app_v2, host)
         wait(app_v2, lambda: not shell.bridge.callbacks and not shell.dashboard_page._layout_pending)
         issues = _text_layout_issues(host)
+        if area in ('tasks', 'task-library'):
+            table = shell.tasks_page.items
+            for i in range(table.topLevelItemCount()):
+                row = table.topLevelItem(i)
+                for line in row.text(2).splitlines():
+                    assert table.fontMetrics().horizontalAdvance(line) + 12 <= table.columnWidth(2)
+                assert table.visualItemRect(row).height() >= table.fontMetrics().height() * len(row.text(2).splitlines())
         for scroll in host.findChildren(QScrollArea):
             if scroll.isVisibleTo(host) and scroll.horizontalScrollBar().maximum():
                 issues.append({'horizontal_overflow': scroll.objectName(),
@@ -1237,7 +1244,8 @@ def test_habits_guide_and_chart_preferences_apply_through_real_service(app_v2, s
             assert shell.grab().save(str(folder / ('custom-charts-' + theme + '.png')))
             settings.open()
             settings.tabs.setCurrentIndex(settings._provider_tab)
-            app_v2.processEvents()
+            wait(app_v2, lambda: not shell.bridge.callbacks)
+            settle_visuals(app_v2, settings)
             assert settings.grab().save(str(folder / ('assistant-settings-' + theme + '.png')))
             close_preview(app_v2, settings)
     finally:
@@ -1730,3 +1738,51 @@ def test_real_progress_styles_fill_from_empty_with_distinct_middle_frame(app_v2,
     else: shell.dashboard_page.refresh()
     wait(app_v2, lambda: not shell.bridge.callbacks)
     assert all(w.reveal.fraction == 1 for w in host.findChildren(kind) if w.isVisibleTo(host) and w.reveal.ready)
+
+def test_quick_entry_to_plan_feedback_and_back_to_tasks_keeps_one_identity(app_v2, shell):
+    """Exercise the real service and shortcuts, including duplicate clicks while saving."""
+    shell.onboarding.set_automatic(False)
+    shell.poll.stop()
+    client = Client(shell.data_dir, autostart=False)
+    day = QDate.currentDate().toString("yyyy-MM-dd")
+    title = '合成：核对任务与计划反馈'
+    shell.navigate('tasks')
+    page = shell.tasks_page
+    wait(app_v2, lambda: not shell.bridge.callbacks and page.items.isVisible())
+    page.quick_input.setText(title)
+    QTest.keyClick(page.quick_input, Qt.Key.Key_Return)
+    page.quick_button.click()
+    wait(app_v2, lambda: not shell.bridge.callbacks and page.last_quick_task_id in page.row_buttons)
+    identifier = page.last_quick_task_id
+    assert client.query('list', type='task')['total'] == 1
+    assert not client.query('task_pool', date=day)['plan']
+    add = page.row_buttons[identifier][0]
+    assert add.isEnabled() and add.isVisible()
+    add.click()
+    add.click()
+    wait(app_v2, lambda: not shell.bridge.callbacks and not page.plan_pending)
+    page.shortcuts['planned'].click()
+    wait(app_v2, lambda: not shell.bridge.callbacks and identifier in page.row_buttons)
+    assert not page.row_buttons[identifier][0].isEnabled()
+    planned = client.query('daily_review', date=day)['items']
+    assert [item['target_id'] for item in planned] == [identifier]
+    shell.navigate('today')
+    wait(app_v2, lambda: shell.today_page.has_plan and not shell.bridge.callbacks)
+    done = next(b for b in shell.today_page.plan_box.findChildren(QPushButton,'ReviewChoice')
+                if b.isVisible() and b.property('result')=='done' and title in b.accessibleName())
+    done.click()
+    wait(app_v2, lambda: not shell.bridge.callbacks and not shell.today_page.review_saving)
+    shell.open_review(day)
+    review = shell.review_page
+    wait(app_v2, lambda: identifier in review.item_buttons and not shell.bridge.callbacks)
+    assert review.item_buttons[identifier]['done'].isChecked()
+    assert '已保存' in review.item_labels[identifier].text()
+    assert not review.confirm_button.isEnabled()
+    before = client.state()
+    shell.navigate('tasks')
+    page.shortcuts['done'].click()
+    wait(app_v2, lambda: not shell.bridge.callbacks and identifier in page.row_buttons)
+    assert page.row_buttons[identifier][0].text() == '已完成'
+    assert client.state() == before
+    assert client.query('list', type='feedback')['total'] == 1
+    assert client.query('list', type='task')['total'] == 1

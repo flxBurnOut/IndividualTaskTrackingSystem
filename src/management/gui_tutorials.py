@@ -41,9 +41,9 @@ def install_main_tutorials(window):
     ready = window.onboarding_ready
     page = window.dashboard_page
     manager.watch('dashboard', page, lambda: [
-        TourStep(page.date, '欢迎使用个人事务管理', '总览汇总今天、本周安排和当前需要留意的事项。接下来用几步认识常用入口；也可以随时跳过。'),
+        TourStep(page.date, '欢迎使用个人事务管理', '总览先显示接下来的安排、今天到期和过期待核对的数量，下方可查看统计与本周日程。接下来用几步认识常用入口；也可以随时跳过。'),
         TourStep(window.nav_buttons['tasks'], '从这里切换面板', '“任务”快速记录与整理待办；“今天”按日期安排与执行；“项目与课程”整理任务和资料；“复盘”记录实际结果。'),
-        TourStep(window.new_button, '先记录需要做的事', '从“＋ 新建”创建任务、项目、课程、活动、分类或目标。任务可以归属到项目或课程，方便后续安排。'),
+        TourStep(window.new_button, '先记录需要做的事', '从“新建”创建任务、项目、课程、活动、分类或目标。任务可以归属到项目或课程，方便后续安排。'),
         TourStep(window.search_input, '直接输入名称查找', '在这里输入任务、项目或课程名称并按 Enter。Ctrl+K 可快速聚焦；搜索结果支持翻页，选中后点击打开或按 Enter。'),
         TourStep(window.habits_button, '单独管理日常习惯', '在左下角直接设置日常容量、提醒、保护时段和安排偏好，不需要进入软件设置。'),
         TourStep(window.assistant_button, '需要时再连接 Codex', '随时从这里查看 Codex 协助设置和连接状态。打开设置不会启用助手，基础记录与手动安排也不需要连接。'),
@@ -54,14 +54,14 @@ def install_main_tutorials(window):
     today = window.today_page
     manager.watch('today', today, lambda: [
         TourStep(today.date, '先确认要安排的日期', '切换日期后，这里会显示那一天的计划与固定安排。可以补记过去，也可以提前安排。'),
-        TourStep(lambda: first_visible(getattr(today, 'quick_input', None), today.manual_button), '先添加一件事', '直接输入任务，或从已有任务中选择。需要调整整天顺序和时间时再打开详细安排。'),
+        TourStep(lambda: first_visible(getattr(today, 'quick_input', None), today.manual_button), '先添加一件事', '输入任务后会加入按钮上标明的日期，也可从已有任务中选择。需要调整整天顺序和时间时再打开详细安排。'),
         TourStep(lambda: first_visible(*today.plan_box.findChildren(QPushButton, 'ReviewChoice'), today.manual_button), '在当天安排中记录实际结果', '有当天安排后，点击完成或其他反馈会立即保存，并同步到复盘；请按实际情况选择。还没有计划时，可以先“安排这一天”。'),
         TourStep(today.habits_button, '固定框架与日常习惯', '“日常习惯”设置提醒、准备待办和安排偏好；“每周课表”查看固定时段。固定课表和每日计划分别维护。'),
     ], host=window, ready=ready)
     tasks = window.tasks_page
     manager.watch('tasks', tasks, lambda: [
         TourStep(lambda: first_visible(tasks.quick_input, tasks.search_input), '先记下来，再按需查找', '输入标题即可记录。下方任务库可以查找任务，记录后需手动加入今天。'),
-        TourStep(lambda: first_visible(tasks.group_picker, tasks.library_button), '筛选和安排任务', '切换范围查看未排入今天或已经安排的任务。展开任务库可集中整理，返回后保留筛选条件。'),
+        TourStep(lambda: first_visible(tasks.group_picker, tasks.library_button), '筛选和安排任务', '直接点任务行的“加入今天”。用“展开筛选与排序”集中整理，返回后保留筛选条件。'),
         TourStep(lambda: first_visible(tasks.batch_button, tasks.open_button), '一次记多项或拆分大任务', '一次添加多个任务只建立任务记录，保存后再选择是否安排到某天。拆分会创建可单独处理的子任务，两种窗口都有独立使用说明。'),
     ], host=window, ready=ready)
     workspace = window.workspace_page
@@ -176,7 +176,7 @@ def _settings_tutorials(dialog, manager):
             TourStep(lambda: first_visible(dialog.codex_bridge_start, dialog.ai_save), '保存设置，再核对实际连接', '先保存所选处理方式。在 Codex 桌面同步显示时，可点击“连接 Codex”并核对实时状态；仅在管理软件中处理时，从讨论窗口发送，回复不保证同步到 Codex 桌面。'),
         ]),
         '数据与高级': ('data', lambda: [
-            TourStep(dialog.backup_button, '保留和备份自己的资料', '点击“创建增量备份”并选择备份目录。同一目录会复用已保存的文件。可以在本页核验备份或恢复到新的空目录。'),
+            TourStep(dialog.backup_button, '保留和备份自己的资料', '点击“创建增量备份”并选择备份目录。同一目录会复用已保存的文件。查看演练时间和覆盖情况，再按需核验或恢复到新目录。'),
         ]),
     }
     for index in range(dialog.tabs.count()):
