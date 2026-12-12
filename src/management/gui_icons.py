@@ -16,6 +16,10 @@ _PATHS = {
     'settings': '<circle cx="12" cy="12" r="3.2"/><path d="m9 3-.6 2.2-2.2 1L4 5.5 2.5 8l1.6 1.6v2.5L2.5 14 4 16.5l2.2-.5 2.2 1L9 20h3l.6-3 2.2-1 2.2.5 1.5-2.5-1.6-1.9V9.6L18.5 8 17 5.5l-2.2.7-2.2-1L12 3Z" transform="translate(1 0)"/>',
     'search': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
     'update': '<path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/>',
+    'check': '<path d="m5 12 4.5 4.5L19 7"/>',
+    'previous': '<path d="m15 5-7 7 7 7"/>',
+    'next': '<path d="m9 5 7 7-7 7"/>',
+    'edit': '<path d="M4 20l4-1 12-12-3-3L5 16zM14 7l3 3"/>',
     'plus': '<path d="M12 5v14M5 12h14"/>',
 }
 

@@ -249,8 +249,14 @@ class MainWindow(QMainWindow):
         side = self.sidebar_layout = QVBoxLayout(sidebar)
         side.setContentsMargins(15, 25, 15, 19)
         side.setSpacing(8)
-        side.addWidget(plain_label("个人事务", "Brand"))
-        side.addWidget(plain_label("个人事务工作台", "BrandSub"))
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(7)
+        self.brand_icon = QLabel()
+        self.brand_icon.setObjectName("AppMark")
+        brand_row.addWidget(self.brand_icon)
+        brand_row.addWidget(plain_label("个人事务", "Brand"), 1)
+        side.addLayout(brand_row)
+        side.addSpacing(14)
         self.nav_buttons = {}
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
@@ -294,11 +300,13 @@ class MainWindow(QMainWindow):
         self.header_panel = GlassPanel(role='toolbar')
         header = self.header_layout = QHBoxLayout(self.header_panel)
         heading = QVBoxLayout()
-        heading.setSpacing(4)
+        heading.setSpacing(0)
         self.page_title = plain_label("总览", "PageTitle")
         self.page_subtitle = plain_label("日期、本周安排与当前进展。", "PageSubtitle")
         heading.addWidget(self.page_title)
-        heading.addWidget(self.page_subtitle)
+        self.page_subtitle.setParent(self.header_panel)
+        self.page_subtitle.hide()
+        self.page_title.setToolTip(self.page_subtitle.text())
         header.addLayout(heading, 1)
         self.search_input = QLineEdit()
         self.search_input.setObjectName('GlobalSearch')
@@ -379,26 +387,32 @@ class MainWindow(QMainWindow):
         self.header_panel.setObjectName('GlassToolbar')
         self.shell_layout.setContentsMargins(12, 12, 12, 0)
         self.shell_layout.setSpacing(10)
-        self.sidebar_layout.setContentsMargins(12, 20, 12, 16)
+        self.sidebar_layout.setContentsMargins(12, 17, 12, 12)
         self.sidebar_layout.setSpacing(5)
-        self.main_layout.setContentsMargins(12, 0, 2, 12)
-        self.main_layout.setSpacing(22)
-        self.header_layout.setContentsMargins(18, 13, 18, 13)
+        self.main_layout.setContentsMargins(4, 0, 0, 10)
+        self.main_layout.setSpacing(12)
+        self.header_layout.setContentsMargins(16, 10, 14, 10)
+        self.header_layout.setSpacing(8)
         self.navigation_sidebar.style().unpolish(self.navigation_sidebar)
         self.navigation_sidebar.style().polish(self.navigation_sidebar)
         self.header_panel.style().unpolish(self.header_panel)
         self.header_panel.style().polish(self.header_panel)
         brand = self.navigation_sidebar.findChild(QLabel, 'Brand')
-        base_width = 204
-        widths = [max(base_width, round(base_width * current_appearance()['font_size'] / 13)), *(button.fontMetrics().horizontalAdvance(button.text()) + 78 for button in self.nav_buttons.values())]
+        scale = current_appearance()['font_size'] / 13
+        widths = [176, *(button.fontMetrics().horizontalAdvance(button.text()) + 76
+                         for button in self.nav_buttons.values())]
         if brand is not None:
-            widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 46)
+            widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 66)
+        widths.extend(button.fontMetrics().horizontalAdvance(button.text()) + 80 + round(12*scale)
+                      for button in (self.guide_button, self.assistant_button, self.habits_button))
         self.navigation_sidebar.setFixedWidth(max(widths))
         self.refresh_navigation_icons()
 
     def refresh_navigation_icons(self):
         from .gui_theme import color
         size = max(18, round(19 * current_appearance()['font_size'] / 13))
+        mark = size + 2
+        self.brand_icon.setPixmap(symbol_icon('check', color('primary_text'), mark).pixmap(mark, mark))
         for key, button in self.nav_buttons.items():
             button.setIcon(symbol_icon(key, color('primary') if button.isChecked() else color('muted'), size))
             button.setIconSize(QSize(size, size))
@@ -552,6 +566,8 @@ class MainWindow(QMainWindow):
         }
         self.page_title.setText(titles[section][0])
         self.page_subtitle.setText(titles[section][1])
+        self.page_title.setToolTip(titles[section][1])
+        self.page_title.setAccessibleDescription(titles[section][1])
         self.notice.hide()
         self.refresh()
 

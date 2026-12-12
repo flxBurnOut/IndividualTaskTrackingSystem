@@ -107,7 +107,7 @@ def stylesheet(config):
     tokens.update({name: max(11, round(size * scale)) for name, size in {
         'small': 11, 'hint_size': 12, 'body_size': 13, 'nav_size': 14,
         'section_size': 15, 'week_size': 16, 'mark_size': 17, 'card_size': 20,
-        'brand_size': 21, 'dialog_size': 22, 'metric_size': 25, 'title_size': 27,
+        'brand_size': 19, 'dialog_size': 22, 'metric_size': 25, 'title_size': 23,
     }.items()})
     tokens['indicator_size'] = max(15, round(15 * scale))
     tokens['radio_radius'] = max(7, round(tokens['indicator_size'] / 2))
@@ -130,7 +130,8 @@ QFrame#Sidebar {
     border: 1px solid %(glass_border)s; border-radius: 18px;
 }
 QLabel { background: transparent; border: 0; }
-QLabel#Brand { color: %(text)s; font-size: %(brand_size)dpx; font-weight: 700; padding: 10px 8px 0; }
+QLabel#AppMark { background: %(primary)s; border-radius: 9px; padding: 5px; }
+QLabel#Brand { color: %(text)s; font-size: %(brand_size)dpx; font-weight: 700; padding: 0; }
 QLabel#BrandSub { color: %(muted)s; font-size: %(small)dpx; padding: 2px 8px 18px; }
 QLabel#SidebarHint { color: %(muted)s; font-size: %(small)dpx; padding: 8px; }
 QLabel#PageTitle, QLabel#DashboardDate, QLabel#TodayDateHeading {
@@ -173,6 +174,8 @@ QFrame#ProgressCard, QFrame#DirectoryPanel {
 QFrame#TaskRow, QFrame#FileRow, QFrame#EventRow {
     background: %(surface)s; border: 1px solid %(border)s; border-radius: 11px;
 }
+QFrame#NextPlanRow { background: %(selection)s; border-left: 3px solid %(primary)s; border-radius: 6px; }
+QLabel#NextPlanLabel { color: %(selection_text)s; background: %(selection)s; padding: 3px 6px; border-radius: 5px; font-size: %(hint_size)dpx; font-weight: 600; }
 QFrame#TimelineRow { background: transparent; border: 0; border-bottom: 1px solid %(border)s; }
 QFrame#ContentSection, QFrame#WarningSummary { background: transparent; border: 0; }
 QFrame#AttentionCard { background: %(surface)s; border: 1px solid %(warning_border)s; border-radius: 11px; }
@@ -186,7 +189,7 @@ QFrame#ChatMessage[userMessage="true"] { background: %(chat_user)s; border-radiu
 QPushButton, QToolButton {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
         stop:0 %(button_top)s, stop:1 %(button_bottom)s);
-    color: %(text)s; border: 1px solid %(border)s; border-radius: 9px; padding: 8px 13px;
+    color: %(text)s; border: 1px solid %(border)s; border-radius: 8px; padding: 7px 11px;
 }
 QPushButton:hover, QToolButton:hover { background: %(hover)s; border-color: %(scrollbar)s; }
 QPushButton:pressed, QToolButton:pressed { background: %(pressed)s; }
@@ -200,7 +203,7 @@ QPushButton#Prominent { background: %(surface)s; color: %(text)s; border: 1px so
 QPushButton#Prominent:hover { background: %(selection)s; }
 QPushButton#Nav {
     color: %(text)s; background: transparent; border: 1px solid transparent;
-    border-radius: 10px; text-align: left; padding: 11px 14px; font-size: %(nav_size)dpx;
+    border-radius: 10px; text-align: left; padding: 9px 11px; font-size: %(nav_size)dpx;
 }
 QPushButton#Nav:hover { background: %(hover)s; }
 QPushButton#Nav:checked { background: %(selection)s; color: %(selection_text)s; border-color: %(focus_soft)s; font-weight: 600; }

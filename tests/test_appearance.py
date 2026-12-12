@@ -864,3 +864,25 @@ def test_main_close_consults_deepest_editor_and_leaves_other_window_untouched(ap
             window.poll.stop();wait(app,lambda:not window.bridge.callbacks);window.close()
             wait(app,lambda:not window.bridge.workers_running());window.deleteLater()
         QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
+
+@pytest.mark.parametrize('theme,size',[('light',13),('dark',20)])
+def test_compact_desktop_header_preserves_navigation_and_search(app,tmp_path,theme,size):
+    core=Core(tmp_path)
+    cmd(core,'settings',{'settings':{'appearance':{'theme':theme,'font_size':size}}})
+    window=MainWindow(tmp_path,client_factory=lambda _: LocalClient(core))
+    window.poll.stop()
+    try:
+        window.resize(1050,720);window.show()
+        wait(app,lambda:window.type_map and not window.bridge.callbacks)
+        assert not window.brand_icon.pixmap().isNull()
+        assert window.header_panel.height() < 90
+        assert window.search_input.width()>=190 and window.update_button.isVisible()
+        assert window.navigation_sidebar.width() < (205 if size==13 else 290)
+        assert all(not b.icon().isNull() and b.width()>=b.sizeHint().width() for b in window.nav_buttons.values())
+        assert window.page_title.toolTip()
+        window.focus_search()
+        assert window.focusWidget() is window.search_input
+    finally:
+        window.close()
+        wait(app,lambda:not window.bridge.workers_running())
+        window.deleteLater();app.processEvents()
