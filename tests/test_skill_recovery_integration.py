@@ -215,6 +215,10 @@ def test_note_exit_and_discussion_only_never_add_save_candidate(tmp_path):
     '课件笔记整理好了，记一下进度',
     '把整理笔记的任务标为完成',
     '课程笔记整理完成了',
+    '我已经完成了课程笔记整理，记一下进度',
+    '我已经完成了课程笔记整理',
+    '刚完成第一讲的课件笔记修订',
+    '课程笔记整理，记一下进度',
     'I finished writing my lecture notes.',
 ])
 def test_note_progress_remains_available_for_feedback(tmp_path,text):
@@ -225,7 +229,9 @@ def test_note_progress_remains_available_for_feedback(tmp_path,text):
     assert {'set_task_completion','record_feedback'} <= set(value['allowed_commands'])
 
 
-def test_note_progress_can_request_plan_but_two_explicit_workflows_need_separate_turns(tmp_path):
+@pytest.mark.parametrize('text', ['今天写完了笔记，调整一下明天的计划',
+                                  '我完成了课程笔记整理，调整一下明天的计划'])
+def test_note_progress_can_request_plan_but_two_explicit_workflows_need_separate_turns(tmp_path,text):
     core = Core(tmp_path)
     scope = {'kind':'general'}
     cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
@@ -233,13 +239,15 @@ def test_note_progress_can_request_plan_but_two_explicit_workflows_need_separate
     with pytest.raises(BusinessError,match='分两条'):
         _send_note(core,scope,'整理课程笔记，同时安排今天的学习计划')
     assert core.query('state') == before and not core.query('jobs')['items']
-    plan = _send_note(core,scope,'今天写完了笔记，调整一下明天的计划',note_id=None)['job']['input']
+    plan = _send_note(core,scope,text,note_id=None)['job']['input']
     assert plan['plan_requested'] and plan['allowed_commands']==['create_plan']
     assert 'note_workflow' not in plan and 'selected_skill' not in plan['context']
 
 
 @pytest.mark.parametrize('text', [
     '不要保存旧版草稿，重新整理一份笔记',
+    '请帮我完成课程笔记整理',
+    '我已经完成了课程笔记整理，请整理下一讲的课程笔记',
     '请整理课程笔记，不要保存旧草稿',
     '我整理完了第一章笔记，请整理第二章的课程笔记',
     '课件已经上传了请帮我整理笔记，不要保存上次的草稿',
