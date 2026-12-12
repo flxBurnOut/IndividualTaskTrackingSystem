@@ -214,6 +214,8 @@ QPushButton#QuietButton, QPushButton#CompletedTasksToggle, QPushButton#TutorialQ
 QPushButton#QuietButton:hover, QPushButton#CompletedTasksToggle:hover, QPushButton#TutorialQuiet:hover {
     background: %(hover)s; color: %(text)s; border-color: %(border)s;
 }
+QPushButton#InlineAction { color: %(primary)s; padding: 4px 7px; border-radius: 6px; }
+QPushButton#InlineAction:disabled { color: %(disabled_text)s; }
 QPushButton#TextLink {
     text-align: left; padding: 2px 3px; background: transparent;
     color: %(text)s; border: 1px solid transparent; font-size: %(nav_size)dpx;
@@ -278,6 +280,9 @@ QListWidget::item:selected, QTreeView::item:selected, QTableView::item:selected 
     background: %(selection)s; color: %(selection_text)s;
 }
 QAbstractItemView:disabled, QTextBrowser:disabled { background: %(disabled_bg)s; color: %(disabled_text)s; }
+QTreeWidget#TaskPool::item { padding: 0 6px; }
+QTreeWidget#TaskPool QHeaderView { border: 0; padding: 0; }
+QTreeWidget#TaskPool QHeaderView::section { padding: 6px; }
 QTreeWidget#WorkspaceTree { background: transparent; border: 0; padding: 2px; }
 QTreeWidget#WorkspaceTree::item { padding: 6px; border: 1px solid transparent; border-radius: 7px; }
 QTreeWidget#WorkspaceTree::item:selected { background: %(selection)s; color: %(selection_text)s; border-color: %(focus_soft)s; }

@@ -855,7 +855,7 @@ def test_manual_workspace_has_no_assistant_requirement_and_preserves_active_jobs
     shell.tasks_page.quick_button.click()
     wait(app_v2, lambda: not shell.bridge.callbacks)
     assert shell.tasks_page.stack.currentIndex() == 0
-    assert len(shell.tasks_page.recent_tasks) == 1 and shell.tasks_page.result is None
+    assert len(shell.tasks_page.recent_tasks) == 1 and shell.tasks_page.result['total'] == 1
     task_id = shell.tasks_page.recent_tasks[0]['id']
     shell.tasks_page.recent_plan_buttons[task_id].click()
     wait(app_v2, lambda: not shell.bridge.callbacks)
@@ -1544,11 +1544,11 @@ def test_real_tab_changes_render_entrance_frames_without_losing_unsaved_work(app
         shell.onboarding.set_automatic(automatic)
 
 
-def test_stage_a_batch_and_split_workflow_uses_second_level_library(app_v2, shell, tmp_path):
+def test_stage_a_batch_and_split_workflow_uses_expanded_library(app_v2, shell, tmp_path):
     client = Client(shell.data_dir, autostart=False)
     shell.onboarding.set_automatic(False); shell.navigate('tasks')
     page = shell.tasks_page
-    assert page.stack.currentIndex() == 0 and not page.items.isVisible()
+    assert page.stack.currentIndex() == 0 and page.items.isVisible() and page.quick_input.isVisible()
     page.batch_button.click(); batch = page.dialogs[-1]
     batch.paste.setPlainText('合成：准备活动\n合成：核对资料\n合成：联系场地')
     batch.preview_button.click(); wait(app_v2, lambda: not shell.bridge.callbacks and not batch.previewing)

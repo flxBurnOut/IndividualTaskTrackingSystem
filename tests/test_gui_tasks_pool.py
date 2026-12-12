@@ -214,6 +214,7 @@ def test_add_today_marks_existing_plan_and_never_duplicates(app, tmp_path):
     bridge = QueuedCoreBridge(core); page = TasksPage(bridge)
     try:
         page.open_library(); wait(app, lambda: bridge.pending == 0)
+        page.choose_group('open');wait(app,lambda:bridge.pending==0)
         assert page.selected()['id'] == target['id'] and page.plan_button.isEnabled()
         page.plan_today(); page.plan_today(); wait(app, lambda: bridge.pending == 0)
         assert page.selected()['in_plan'] is True
@@ -306,18 +307,19 @@ def test_previous_page_uses_actual_byte_limited_offsets(app):
     finally: dispose(app, page)
 
 
-def test_capture_hub_does_not_load_or_show_entire_library(app, tmp_path):
+def test_capture_hub_shows_paged_library_without_opening_it(app, tmp_path):
     core = Core(tmp_path)
     for index in range(8): create(core, f'Existing record {index}')
     bridge = QueuedCoreBridge(core); page = TasksPage(bridge)
     try:
         page.show(); page.refresh(); app.processEvents()
-        assert page.stack.currentIndex() == 0 and not page.items.isVisible()
-        assert page.result is None and not page.library_loaded and bridge.pending == 0
+        wait(app,lambda:bridge.pending==0)
+        assert page.stack.currentIndex()==0 and page.items.isVisible() and page.quick_input.isVisible()
+        assert page.result['total']==8 and page.library_loaded and bridge.commands==[]
         for index in range(7):
             page.quick_input.setText(f'New thought {index}'); page.save_quick(); wait(app, lambda: bridge.pending == 0)
         assert len(page.recent_tasks) == 5 and page.recent_tasks[0]['title'] == 'New thought 6'
-        assert page.result is None and core.query('list', type='plan')['total'] == 0
+        assert page.result['total']==15 and core.query('list', type='plan')['total'] == 0
         page.open_library(); wait(app, lambda: bridge.pending == 0)
         assert page.items.isVisible() and page.result['total'] == 15
         assert page.result['sort'] == 'recent'
@@ -483,3 +485,40 @@ def test_location_picker_ignores_closed_and_outdated_path_callbacks(app):
     current['callback']({'items':[{'id':'late'}]})
     current['error']({'message':'late failure'})
     assert bridge.commands == []
+
+def test_today_membership_before_pagination_and_inline_actions(app,tmp_path):
+    core=Core(tmp_path)
+    targets=[create(core,f'Colloquium {i}',data={'due_date':'2031-03-02'}) for i in range(36)]
+    day=core.query('task_pool')['date']
+    cmd(core,'create_plan',{'date':day,'mode':'no_precise_time',
+                            'blocks':[{'target_id':x['id'],'minutes':10} for x in targets[:3]]})
+    cmd(core,'record_feedback',{'target_id':targets[0]['id'],'business_date':day,
+        'dimensions':{'completion':'done'},'source_text':'done'})
+    assert core.query('task_pool',group='undated')['total']==0
+    assert core.query('task_pool',group='planned')['total']==3
+    waiting=core.query('task_pool',group='waiting',offset=30)
+    assert waiting['total']==33 and len(waiting['items'])==3
+    bridge=QueuedCoreBridge(core);opened=[]
+    page=TasksPage(bridge,on_edit=opened.append)
+    try:
+        page.resize(935,690);page.show();page.refresh()
+        wait(app,lambda:bridge.pending==0)
+        row=page.items.topLevelItem(1)
+        task=row.data(0,Qt.ItemDataRole.UserRole)
+        add,edit,_=page.row_buttons[task['id']]
+        assert add.isVisible() and edit.isVisible()
+        app.processEvents()
+        for button in (add,edit):
+            assert button.height()>=button.sizeHint().height()
+            assert button.width()>=button.sizeHint().width()
+            assert page.items.visualItemRect(row).height()>=button.parentWidget().sizeHint().height()
+        assert page.items.header().height()>=page.items.header().fontMetrics().height()+10
+        edit.click();assert opened[0]['id']==task['id']
+        add.click();add.click()
+        wait(app,lambda:bridge.pending==0)
+        assert page.result['total']==32 and len(bridge.commands)==1
+        page.shortcuts['planned'].click();wait(app,lambda:bridge.pending==0)
+        assert page.result['total']==4 and not page.row_buttons[task['id']][0].isEnabled()
+        page.shortcuts['done'].click();wait(app,lambda:bridge.pending==0)
+        assert page.result['total']==1 and page.selected()['id']==targets[0]['id']
+    finally:dispose(app,page)

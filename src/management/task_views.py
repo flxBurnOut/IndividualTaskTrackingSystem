@@ -60,7 +60,7 @@ def task_pool(core, c, p):
     from .reviews import _latest_plan
     day = date_value(p.get('date') or core.today(c)).isoformat()
     group = p.get('group', 'open')
-    if group not in {'open', 'done', 'undated', 'due', 'future', 'unowned', 'all'}:
+    if group not in {'open', 'done', 'undated', 'due', 'future', 'unowned', 'all','waiting','planned'}:
         raise BusinessError('validation', '任务分组无效。')
     sort = p.get('sort', 'recent')
     if sort not in {'recent', 'due', 'owner'}:
@@ -88,13 +88,20 @@ def task_pool(core, c, p):
     open_state = "(completion_state IS NULL OR completion_state!='done')"
     scheduled = "nullif(json_extract(pool.data,'$.scheduled_date'),'')"
     due = "nullif(json_extract(pool.data,'$.due_date'),'')"
+    plan = _latest_plan(core, c, day)
+    planned = {block['target_id'] for block in plan['data'].get('blocks', [])} if plan else set()
+    # The full membership predicate must precede both the count and the page.
+    in_plan = 'pool.id IN (SELECT value FROM json_each(?))'
     selected = {
+        'planned': in_plan, 'waiting': f'{open_state} AND NOT ({in_plan})',
         'all': '1', 'open': open_state, 'done': "completion_state='done'",
         'undated': f'{open_state} AND {scheduled} IS NULL AND {due} IS NULL',
         'due': f'{open_state} AND {due}<=?',
         'future': f'{open_state} AND {due}>?',
         'unowned': f'{open_state} AND parent_id IS NULL',
     }[group]
+    if group in {'waiting','planned'}:
+        args.append(encode(sorted(planned)))
     if group in {'due', 'future'}:
         args.append(day)
     filtered = sql + ' WHERE ' + selected
@@ -105,8 +112,6 @@ def task_pool(core, c, p):
         'due': f"coalesce({due},'9999-12-31'),pool.created_at DESC,pool.id",
         'owner': owner_sort_sql('pool') + ' COLLATE NOCASE,' + date_order + ',pool.created_at,pool.id',
     }[sort]
-    plan = _latest_plan(core, c, day)
-    planned = {block['target_id'] for block in plan['data'].get('blocks', [])} if plan else set()
     presenter, items, size = Presenter(core, c), [], 0
     for row in c.execute(filtered + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?', [*args, limit, offset]):
         entity = presenter.entity(core.store.entity({key: row[key] for key in ENTITY_COLUMNS}))

@@ -60,8 +60,8 @@ def install_main_tutorials(window):
     ], host=window, ready=ready)
     tasks = window.tasks_page
     manager.watch('tasks', tasks, lambda: [
-        TourStep(lambda: first_visible(tasks.quick_input, tasks.search_input), '先记下来，再按需查找', '记录页只填标题就能保存。进入任务库后，输入名称可以在当前查看范围内查找任务。'),
-        TourStep(lambda: first_visible(tasks.library_button, tasks.group_picker), '需要整理时打开任务库', '任务库是二级页面；显示范围决定看哪些任务，排列顺序决定先看哪项。返回记录页不会丢掉查看条件。'),
+        TourStep(lambda: first_visible(tasks.quick_input, tasks.search_input), '先记下来，再按需查找', '输入标题即可记录。下方任务库可以查找任务，记录后需手动加入今天。'),
+        TourStep(lambda: first_visible(tasks.group_picker, tasks.library_button), '筛选和安排任务', '切换范围查看未排入今天或已经安排的任务。展开任务库可集中整理，返回后保留筛选条件。'),
         TourStep(lambda: first_visible(tasks.batch_button, tasks.open_button), '一次记多项或拆分大任务', '一次添加多个任务只建立任务记录，保存后再选择是否安排到某天。拆分会创建可单独处理的子任务，两种窗口都有独立使用说明。'),
     ], host=window, ready=ready)
     workspace = window.workspace_page

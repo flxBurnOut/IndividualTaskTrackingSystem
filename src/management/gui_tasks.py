@@ -1,17 +1,19 @@
-"""A lightweight capture hub and an explicitly opened, paged task library."""
+"""One paged task library shared by rapid capture and the expanded view."""
 import copy
 import uuid
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QShortcut, QKeySequence
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QComboBox, QTreeWidget, QTreeWidgetItem, QStackedWidget, QScrollArea, QFrame
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QComboBox, QTreeWidget, QTreeWidgetItem, QStackedWidget, QScrollArea, QFrame, QHeaderView, QStyledItemDelegate
 from .gui_workspace import make_button, clear_layout
 from .gui_forms import EntityPicker, label_status
 from .gui_layout import ActionRow, ReadingLabel as plain_label
 
 
-GROUPS = [('open', '未完成任务'), ('undated', '任务未填日期'), ('due', '今天到期或日期已过'),
+GROUPS = [('waiting','未排入今天'), ('planned','今天计划'), ('open', '未完成任务'), ('undated', '任务未填日期'), ('due', '今天到期或日期已过'),
           ('future', '以后到期'), ('unowned', '未分类任务'), ('done', '已完成任务'), ('all', '全部有效任务')]
 GROUP_HELP = {
+    'waiting': '尚未完成且未加入今天计划的任务。保留原来的处理日期和截止日期。',
+    'planned': '今天计划中的任务，包含已有完成记录的任务。',
     'open': '查看尚未记录完成的任务。查看条件只改变列表，不修改任务。',
     'undated': '任务没有填写处理日期和截止日期；它仍可能已加入某天的安排。',
     'due': '查看截止日期是今天或已经过去、尚未完成的任务。',
@@ -22,6 +24,17 @@ GROUP_HELP = {
 }
 SORTS = [('recent', '最近记录优先'), ('due', '截止日期从近到远'), ('owner', '按所属位置排列')]
 from .gui_write_state import UNKNOWN_WRITES as UNKNOWN, DAY_WRITE_REJECTIONS as REJECTED, write_result_unknown
+
+
+class TaskRowDelegate(QStyledItemDelegate):
+    """Reserve the actual action widget size, including font and theme changes."""
+    def sizeHint(self,option,index):
+        hint=super().sizeHint(option,index)
+        if index.column()==4:
+            widget=self.parent().indexWidget(index)
+            if widget is not None:
+                return hint.expandedTo(widget.sizeHint())
+        return hint
 
 
 class TasksPage(QWidget):
@@ -49,8 +62,9 @@ class TasksPage(QWidget):
         self.hub_scroll = QScrollArea(); self.hub_scroll.setWidgetResizable(True); self.hub_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.hub = QWidget(); self.hub_scroll.setWidget(self.hub); self.stack.addWidget(self.hub_scroll)
         home = QVBoxLayout(self.hub); home.setContentsMargins(0, 0, 0, 0)
-        home.addWidget(plain_label('先记下一件事', 'SectionHeading'))
-        home.addWidget(plain_label('记下任务后，再决定什么时候做。日期、所属项目和完成条件都可以稍后补充。', 'Quiet'))
+        home.setSpacing(8)
+        self.home = home
+        self.row_buttons = {}
         quick = QHBoxLayout()
         self.quick_input = QLineEdit(); self.quick_input.setPlaceholderText('写下一件要做的事…')
         self.quick_input.setAccessibleName('新任务名称')
@@ -64,21 +78,35 @@ class TasksPage(QWidget):
         self.hub_plan_retry = make_button('核对上次加入结果', self.retry_plan); self.hub_plan_retry.hide(); captured.addWidget(self.hub_plan_retry)
         self.rest_plan_button = make_button('查看当天安排', self.open_blocked_plan); self.rest_plan_button.hide(); captured.addWidget(self.rest_plan_button)
         self.blocked_plan_day = None
-        routes = ActionRow()
         self.batch_button = make_button('一次添加多个任务…', self.open_batch)
-        self.library_button = make_button('查看任务库', self.open_library)
-        routes.addWidget(self.batch_button); routes.addWidget(self.library_button); home.addWidget(routes)
-        home.addWidget(plain_label('任务库用于查找、整理和编辑已有任务。', 'Quiet'))
+        self.library_button = make_button('展开筛选与排序', self.open_library)
+        quick.addWidget(self.batch_button)
+        quick.addWidget(self.library_button)
         self.recent_box = QWidget(); self.recent_layout = QVBoxLayout(self.recent_box); self.recent_layout.setContentsMargins(0, 0, 0, 0)
-        home.addWidget(self.recent_box); home.addStretch()
+        self.recent_box.hide()
         self.library_scroll = QScrollArea(); self.library_scroll.setWidgetResizable(True); self.library_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.library = QWidget(); self.library_scroll.setWidget(self.library); self.stack.addWidget(self.library_scroll)
+        self.library = QWidget()
+        self.stack.addWidget(self.library_scroll)
+        home.addWidget(self.library,1)
+        home.addWidget(self.recent_box)
         library = QVBoxLayout(self.library); library.setContentsMargins(0, 0, 0, 0)
-        breadcrumb = ActionRow()
+        breadcrumb = self.breadcrumb = ActionRow()
+        self.breadcrumb.hide()
         self.back_button = make_button('‹ 返回记录任务', self.show_capture)
         breadcrumb.addWidget(self.back_button); breadcrumb.addWidget(plain_label('任务 › 任务库', 'SectionHeading')); library.addWidget(breadcrumb)
-        filters = ActionRow()
-        filters.addWidget(plain_label('显示哪些任务', 'Quiet'))
+        library.setSpacing(7)
+        filters = ActionRow(spacing=5)
+        self.shortcuts = {}
+        for group in ('waiting','planned','all','done'):
+            label = {'all':'全部有效','done':'已完成'}.get(group,dict(GROUPS)[group])
+            button = make_button(label,lambda _,key=group:self.choose_group(key))
+            button.setCheckable(True)
+            self.shortcuts[group]=button
+            filters.addWidget(button)
+        library.addWidget(filters)
+        filters=self.extra_filters=ActionRow()
+        filters.hide()
+        filters.addWidget(plain_label('范围', 'Quiet'))
         self.group_picker = QComboBox()
         self.group_picker.setAccessibleName('显示哪些任务')
         for value, label in GROUPS: self.group_picker.addItem(label, value)
@@ -89,13 +117,15 @@ class TasksPage(QWidget):
         for value, label in SORTS: self.sort_picker.addItem(label, value)
         self.sort_picker.currentIndexChanged.connect(self.filter_changed); filters.addWidget(self.sort_picker)
         library.addWidget(filters)
+        self.update_groups()
         search = QHBoxLayout(); search.addWidget(plain_label('任务名称', 'Quiet'))
         self.search_input = QLineEdit(); self.search_input.setPlaceholderText('搜索任务名称'); self.search_input.setClearButtonEnabled(True)
         self.search_input.setAccessibleName('搜索任务名称')
         self.search_timer = QTimer(self); self.search_timer.setSingleShot(True); self.search_timer.setInterval(250)
         self.search_timer.timeout.connect(self.filter_changed); self.search_input.textChanged.connect(lambda: self.search_timer.start())
         self.search_input.returnPressed.connect(self.filter_changed); search.addWidget(self.search_input, 1); library.addLayout(search)
-        conditions = ActionRow()
+        conditions = self.conditions = ActionRow()
+        conditions.hide()
         self.owner_button = make_button('所属位置：全部', self.choose_owner)
         self.clear_owner_button = make_button('清除位置条件', self.clear_owner); self.clear_owner_button.hide()
         self.clear_batch_button = make_button('查看全部批次', self.clear_batch); self.clear_batch_button.hide()
@@ -103,11 +133,22 @@ class TasksPage(QWidget):
         self.refresh_button = make_button('刷新列表', lambda: self.refresh(force=True))
         for button in (self.owner_button, self.clear_owner_button, self.clear_batch_button, self.reset_button, self.refresh_button): conditions.addWidget(button)
         library.addWidget(conditions)
-        self.range_note = plain_label(GROUP_HELP['open'], 'Quiet'); library.addWidget(self.range_note)
+        self.range_note = plain_label(GROUP_HELP['waiting'], 'Quiet'); library.addWidget(self.range_note)
+        self.range_note.hide()
         self.status = plain_label('选择查看范围后查找任务。', 'Quiet'); library.addWidget(self.status)
-        self.items = QTreeWidget(); self.items.setHeaderLabels(['任务', '所属位置', '日期', '状态'])
-        self.items.setMinimumHeight(180)
-        self.items.setRootIsDecorated(False); self.items.setColumnWidth(0, 310); self.items.setColumnWidth(1, 170); self.items.setColumnWidth(2, 220)
+        self.items = QTreeWidget()
+        self.items.setObjectName('TaskPool')
+        self.items.setItemDelegate(TaskRowDelegate(self.items))
+        self.items.setHeaderLabels(['任务', '所属位置', '日期', '状态','操作'])
+        self.items.setMinimumHeight(205)
+        self.items.setRootIsDecorated(False)
+        self.items.setWordWrap(True)
+        header=self.items.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4,QHeaderView.ResizeMode.ResizeToContents)
+        for index,width in ((1,138),(2,172),(3,86)):
+            self.items.setColumnWidth(index,width)
         self.items.itemDoubleClicked.connect(self.open_selected); self.items.itemSelectionChanged.connect(self.selection_changed)
         self.open_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Return), self.items)
         self.open_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut); self.open_shortcut.activated.connect(self.open_selected)
@@ -121,15 +162,16 @@ class TasksPage(QWidget):
         self.split_button = make_button('拆成几个小任务…', self.split_selected)
         for button in (self.open_button, self.edit_button, self.split_button): actions.addWidget(button)
         library.addWidget(actions)
-        outcomes = ActionRow()
+        outcomes = actions
         self.plan_button = make_button('加入今天', self.plan_today)
         self.complete_button = make_button('标记完成', self.complete_selected)
+        self.plan_button.hide()
+        self.edit_button.hide()
         self.complete_button.setToolTip('为所选任务记录今天的完成结果；不改变出勤、提交和掌握记录。')
         self.plan_retry = make_button('核对上次加入结果', self.retry_plan); self.plan_retry.hide()
         self.completion_retry = make_button('核对上次完成结果', self.retry_completion); self.completion_retry.hide()
         self.library_plan_button = make_button('查看当天安排', self.open_blocked_plan); self.library_plan_button.hide()
         for button in (self.plan_button, self.complete_button, self.plan_retry, self.completion_retry, self.library_plan_button): outcomes.addWidget(button)
-        library.addWidget(outcomes)
         self.operation_note = plain_label('', 'Quiet'); library.addWidget(self.operation_note)
         paging = ActionRow(); self.page_note = plain_label('', 'Quiet'); paging.addWidget(self.page_note)
         self.previous = make_button('上一页', self.previous_page)
@@ -143,17 +185,44 @@ class TasksPage(QWidget):
         return any((self.quick_pending, self.quick_uncertain, self.plan_pending, self.plan_uncertain, self.completion_pending, self.completion_uncertain))
 
     def show_capture(self):
-        self.stack.setCurrentIndex(0)
+        if self.stack.currentIndex()!=0:
+            self.library_scroll.takeWidget()
+            self.home.insertWidget(self.home.indexOf(self.recent_box),self.library,1)
+            self.stack.setCurrentIndex(0)
+            self.breadcrumb.hide()
+            self.extra_filters.hide();self.conditions.hide()
+            self.range_note.hide()
+            self.library.show()
+
+    def _expand(self):
+        if self.stack.currentIndex()==0:
+            self.home.removeWidget(self.library)
+            self.library_scroll.setWidget(self.library)
+            self.stack.setCurrentIndex(1)
+            self.breadcrumb.show()
+            self.extra_filters.show();self.conditions.show()
+            self.range_note.show()
+            self.library.show()
 
     def open_library(self, *_):
-        self.stack.setCurrentIndex(1)
+        self._expand()
         if not self.library_loaded: self.refresh(force=True)
+
+    def choose_group(self, group):
+        self.group_picker.setCurrentIndex(self.group_picker.findData(group))
+        self.update_groups()
+
+    def update_groups(self):
+        for key,button in self.shortcuts.items():
+            button.setChecked(self.group_picker.currentData()==key)
+            button.setToolTip(GROUP_HELP[key])
 
     def selected(self):
         item = self.items.currentItem()
         return item.data(0, Qt.ItemDataRole.UserRole) if item else None
 
     def filter_changed(self, *_):
+        self.update_groups()
         self.search_timer.stop(); self.offset = 0; self.page_history.clear(); self.refresh(force=True)
 
     def choose_owner(self):
@@ -188,7 +257,7 @@ class TasksPage(QWidget):
     def refresh(self, *, force=False):
         if self.dead: return
         self.refresh_recent()
-        if not force and not self.library_loaded and self.stack.currentIndex() == 0: return
+        self.update_groups()
         self.generation += 1; generation = self.generation
         selected = (self.selected() or {}).get('id'); scroll = self.items.verticalScrollBar().value()
         group, search, owner, task_ids = self.group_picker.currentData(), self.search_input.text().strip(), copy.deepcopy(self.owner), self.task_ids
@@ -198,6 +267,7 @@ class TasksPage(QWidget):
             self.result = result; self.library_loaded = True
             if self.offset and not result['items']:
                 self.offset = self.page_history.pop() if self.page_history else 0; self.refresh(force=True); return
+            self.row_buttons.clear()
             self.items.clear()
             for task in result['items']:
                 data = task['data']; dates = []
@@ -210,7 +280,9 @@ class TasksPage(QWidget):
                 item.setData(0, Qt.ItemDataRole.UserRole, task)
                 for column in range(4): item.setToolTip(column, item.text(column))
                 self.items.addTopLevelItem(item)
+                self.attach_actions(item,task)
                 if task['id'] == selected: self.items.setCurrentItem(item)
+            self.items.doItemsLayout()
             if self.items.topLevelItemCount() and not self.items.currentItem(): self.items.setCurrentItem(self.items.topLevelItem(0))
             self.items.verticalScrollBar().setValue(scroll)
             QTimer.singleShot(0, self, lambda: self.items.verticalScrollBar().setValue(scroll)
@@ -230,8 +302,32 @@ class TasksPage(QWidget):
         if task_ids is not None: params['task_ids'] = task_ids
         self.bridge.query('task_pool', loaded, failed, **params)
 
+    def attach_actions(self,item,task):
+        actions=QWidget()
+        row=QHBoxLayout(actions)
+        row.setContentsMargins(6,5,6,5)
+        row.setSpacing(4)
+        done=task.get('completion_state')=='done'
+        add=make_button('已完成' if done else '已安排' if task['in_plan'] else '加入今天',
+                        lambda _=False,t=task:self.add_today(t))
+        add.setAccessibleName(task['title']+' · '+add.text())
+        add.setObjectName('InlineAction')
+        row.addWidget(add)
+        edit=make_button('编辑',lambda _=False,t=task:self.on_edit(t) if self.on_edit else None)
+        edit.setAccessibleName('编辑 '+task['title'])
+        edit.setObjectName('InlineAction')
+        if self.on_edit:row.addWidget(edit)
+        else:edit.setParent(actions);edit.hide()
+        self.row_buttons[task['id']]=(add,edit,not done and not task['in_plan'])
+        self.items.setItemWidget(item,4,actions)
+        actions.ensurePolished()
+        actions.setMinimumSize(actions.sizeHint())
+
     def selection_changed(self):
         task = self.selected(); locked = self.plan_pending or self.plan_uncertain or self.completion_pending or self.completion_uncertain
+        for add,edit,available in self.row_buttons.values():
+            add.setEnabled(available and not locked)
+            edit.setEnabled(not locked)
         self.open_button.setEnabled(bool(task)); self.edit_button.setEnabled(bool(task) and not locked)
         from .gui_task_batch import can_split_task
         self.split_button.setEnabled(can_split_task(task) and not locked)
@@ -280,8 +376,8 @@ class TasksPage(QWidget):
     def show_batch_tasks(self, ids):
         self.reset_filters(); self.task_ids = list(ids); self.clear_batch_button.show()
         self.group_picker.blockSignals(True); self.group_picker.setCurrentIndex(self.group_picker.findData('all')); self.group_picker.blockSignals(False)
-        self.items.clear(); self.result = None; self.selection_changed()
-        self.stack.setCurrentIndex(1); self.filter_changed()
+        self.row_buttons.clear(); self.items.clear(); self.result = None; self.selection_changed()
+        self._expand(); self.filter_changed()
 
     def plan_batch(self, ids):
         if self.on_plan:
@@ -352,6 +448,7 @@ class TasksPage(QWidget):
 
     def render_recent(self):
         clear_layout(self.recent_layout); self.recent_plan_buttons = {}; self.recent_notes = {}
+        self.recent_box.show()
         self.recent_layout.addWidget(plain_label('本次刚记录', 'SectionHeading'))
         for task in self.recent_tasks:
             row = QFrame(); row.setObjectName('TaskRow'); inner = QVBoxLayout(row)
@@ -377,7 +474,7 @@ class TasksPage(QWidget):
         if task_id in self.recent_notes: self.recent_notes[task_id].setText(text)
 
     def add_today(self, task):
-        if self.dead or self.plan_pending or self.plan_uncertain: return
+        if self.dead or self.pending_writes() or task.get('in_plan') or task.get('completion_state')=='done': return
         self.recent_generation += 1
         self.plan_pending = True; self.selection_changed(); self._plan_note(task['id'], '正在读取今天的安排…')
         def loaded(snapshot):
