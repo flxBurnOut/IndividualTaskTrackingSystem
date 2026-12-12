@@ -671,3 +671,38 @@ def test_storage_filters_keep_closed_course_and_file_type_in_recycle_bin(tmp_pat
     for mismatch in (dict(term=current),dict(extension='.pdf'),dict(closed=False),dict(readable=True),
                      dict(duplicates=True),dict(orphan=True)):
         assert not core.query('storage_files',trash=True,**(filters|mismatch))['total']
+
+
+def test_storage_overview_separates_receipts_originals_and_upgrade_without_rehash(tmp_path, monkeypatch):
+    from management import original_storage
+    core, owner, first, path = owned_original(tmp_path)
+    vault = tmp_path/'vault'
+    vault.mkdir()
+    initial = core.query('storage_overview')
+    assert initial['state'] == 'missing' and initial['originals']['covered'] is None
+    assert initial['upgrade']['count'] == 0 and not initial['created_at']
+    snap = cmd(core,'backup',{'target_dir':str(vault)})['path']
+    created = core.query('storage_overview')
+    assert created['created_at'] and created['rehearsal'] is None
+    cmd(core,'rehearse_backup',{'path':snap,'work_parent':str(tmp_path)})
+    checked = core.query('storage_overview')
+    assert checked['state'] == 'recorded' and checked['originals']['covered'] == 1
+    assert checked['rehearsal']['verified_at'] and not checked['rehearsal']['newer_at']
+    cmd(core,'create',{'type':'task','title':'Synthetic new task'})
+    changed = core.query('storage_overview')
+    assert changed['rehearsal']['newer_at'] and changed['originals'] == checked['originals']
+    more = tmp_path/'new.txt'
+    more.write_bytes(b'new original')
+    cmd(core,'import_asset',{'path':str(more)})
+    cmd(core,'storage_file',{'id':first['id'],'version':first['version'],'mode':'trash','confirm':True})
+    def unexpected(*args, **kwargs):
+        pytest.fail('overview must not inspect the original files')
+    monkeypatch.setattr(original_storage,'file_state',unexpected)
+    state = core.query('state')
+    result = core.query('storage_overview',snapshot='ignored')
+    assert result['trash']['covered'] == 1 and result['originals']['covered'] == 0
+    assert result['originals']['count'] == 1 and str(vault) not in repr(result)
+    (vault/'checks'/(Path(snap).name+'.json')).write_text('{}',encoding='utf-8')
+    unavailable = core.query('storage_overview')
+    assert unavailable['state'] == 'unavailable' and unavailable['trash']['covered'] is None
+    assert core.query('state') == state

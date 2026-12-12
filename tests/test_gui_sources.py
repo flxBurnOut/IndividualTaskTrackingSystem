@@ -48,6 +48,19 @@ def test_unsupported_reference_and_storage_filters(app,tmp_path,monkeypatch):
         assert query['params']=={'id':'a','force':True}
         query['callback']({'state':'ok','path':'videos/test.mp4'})
         assert '一致' in dialog.status.text()
+        confirmations=[]
+        monkeypatch.setattr(dialog,'confirm',lambda *args:confirmations.append(args))
+        dialog.preview()
+        dialog.mode.setCurrentIndex(dialog.mode.findData('clear'))
+        bridge.deliver('storage_file_preview',{})
+        assert confirmations==[]
+        dialog.preview()
+        bridge.deliver('storage_file_preview',{'backed_up':False})
+        assert '已停止清理' in dialog.status.text() and confirmations==[]
+        dialog.preview()
+        bridge.deliver('storage_file_preview',{'backed_up':True,'relative_path':'videos/test.mp4',
+                       'links':[],'other_records':0,'releasable_bytes':90})
+        assert '90 字节' in confirmations[0][1] and not bridge.commands
     finally:dialog.close()
 
 

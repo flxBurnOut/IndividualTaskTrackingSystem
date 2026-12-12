@@ -10,7 +10,7 @@ from .runtime import OwnerLock
 from .storage import Store, now
 
 
-def proof_for(snapshot):
+def proof_for(snapshot, *, include_receipt=False):
     base = backup_v3.repository(snapshot)
     proof = _read_json(_plain_path(base/'checks'/(snapshot.name+'.json')))
     manifest = _read_json(snapshot/'manifest.json')
@@ -20,7 +20,7 @@ def proof_for(snapshot):
             or proof.get('restored_originals') != len(manifest['originals'])
             or proof.get('verified_objects') != len(manifest['assets'])):
         raise ResourceError('RESTORE_REQUIRED', '此快照缺少与当前内容一致的完整恢复演练回执。')
-    return manifest
+    return (manifest, proof) if include_receipt else manifest
 
 
 def migrate(manager, snapshot, *, apply=False, upgrade_snapshot=None, keep=3):

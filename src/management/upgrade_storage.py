@@ -158,8 +158,8 @@ def _snapshot_files(folder):
     return None
 
 
-def prune_snapshots(root, keep, *, apply=False):
-    keep = _retention(keep)
+def completed_snapshots(root):
+    """Read completed snapshot records without opening or hashing database files."""
     directory = _plain(root / BACKUP_DIR)
     completed = []
     if directory.exists():
@@ -174,7 +174,12 @@ def prune_snapshots(root, keep, *, apply=False):
                     and Path(record.get('snapshot', '')) == db.relative_to(root)
                     and db.is_file() and db.stat().st_size == record.get('snapshot_bytes')):
                 completed.append((record['created_at'], folder, record['snapshot_sha256']))
-    candidates = sorted(completed, reverse=True)[keep:]
+    return sorted(completed, reverse=True)
+
+
+def prune_snapshots(root, keep, *, apply=False):
+    keep = _retention(keep)
+    candidates = completed_snapshots(root)[keep:]
     if apply:
         for _, folder, digest in candidates:
             db = _plain(folder / 'database.sqlite3')

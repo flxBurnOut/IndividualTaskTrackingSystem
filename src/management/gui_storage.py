@@ -6,6 +6,39 @@ from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QFileDialog,QFormLayo
     QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPushButton,QTabWidget,QVBoxLayout,QWidget)
 
 
+def overview_text(result):
+    from datetime import datetime
+    def stamp(value):
+        try:
+            date = datetime.fromisoformat(value) if isinstance(value,str) else datetime.fromtimestamp(value)
+            return date.astimezone().strftime('%Y-%m-%d %H:%M')
+        except (ValueError, TypeError, OverflowError, OSError):
+            return '待核验'
+    if not result:
+        return '备份记录读取失败。原件覆盖和可释放空间待核验，请刷新重试。'
+    lines = []
+    created = result.get('created_at')
+    lines.append('最近创建回执  ' + (stamp(created) if created else '暂无本库记录'))
+    proof = result.get('rehearsal')
+    if proof:
+        lines.append('最近恢复演练  ' + stamp(proof['verified_at']) + '  ·  备份时间 ' + stamp(proof['created_at']))
+        lines.append('数据库  ' + ('演练所用备份之后有新操作，最近一次 ' + stamp(proof['newer_at'])
+                                  if proof.get('newer_at') else '未发现演练所用备份之后的新操作（不计备份和演练）'))
+    else:
+        lines.append('最近恢复演练  ' + ('暂无回执' if result.get('state') == 'missing' else '回执或备份待核验') + '  ·  数据库更新待核验')
+    for key, label in [('originals','已登记原件'), ('trash','回收站')]:
+        row = result[key]
+        coverage = f"覆盖 {row['covered']}/{row['count']} 份" if row['covered'] is not None else '覆盖待核验'
+        lines.append(f"{label}  {row['count']} 份，{row['bytes']:,} 字节  ·  {coverage}")
+    lines.append('以上按内容去重，与演练快照的清单比对。可释放空间待逐件预览。')
+    upgrade = result.get('upgrade')
+    info = '待核验' if not upgrade else f"{upgrade['count']} 份，保留最近 {upgrade['keep']} 份"
+    if upgrade and upgrade.get('last'):
+        info += '  ·  最近 ' + stamp(upgrade['last'])
+    lines.append('升级快照（仅数据库）  ' + info)
+    return '\n'.join(lines)
+
+
 def button(label,callback):
     widget=QPushButton(label)
     widget.clicked.connect(callback)
@@ -161,17 +194,23 @@ class StorageDialog(QDialog):
         item=self.files.currentItem()
         if not item:return
         row=item.data(Qt.ItemDataRole.UserRole);mode=self.mode.currentData();label=self.mode.currentText()
+        serial, snapshot = self.serial, self.snapshot
         args={'id':row['entity_id'],'version':row['version'],'mode':mode,'confirm':True}
         if self.snapshot:args['snapshot']=self.snapshot
         def loaded(info):
-            if self.closed:return
+            if (self.closed or self.serial != serial or self.files.currentItem() != item
+                    or self.snapshot != snapshot or self.mode.currentData() != mode):
+                return
             if mode in ('clear','purge') and not info['backed_up']:
                 self.status.setText('已停止清理。请选择覆盖这份原件且通过恢复演练的完整备份，或先移入回收站。')
                 return
             links='\n'.join(r['title']+' · '+r['type'] for r in info['links'])
             message=(f"{info['relative_path']}\n关联记录 {len(info['links'])} 项，其他内容引用 {info['other_records']} 项。\n"
-                     f"已验证备份覆盖此文件：{'是' if info['backed_up'] else '未确认'}。\n"
-                     f"永久清理预计可释放 {info['releasable_bytes']:,} 字节。")
+                     f"已验证备份覆盖此文件：{'是' if info['backed_up'] else '未确认'}。")
+            if mode in ('clear','purge'):
+                estimate = info.get('releasable_bytes')
+                message += f"\n预计可释放 {estimate:,} 字节。" if estimate is not None else "\n可释放空间待核验。"
+                message += "\n保留业务记录，仅清理本地文件。" if mode=='clear' else "\n将永久删除文件和记录。"
             if mode=='reference':
                 args['path']=QFileDialog.getOpenFileName(self,'选择内容一致的外部原文件')[0]
                 if not args['path']:return

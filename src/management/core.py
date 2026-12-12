@@ -81,6 +81,10 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
                     p[key] = int(p[key])
                 except (TypeError, ValueError, OverflowError):
                     raise BusinessError('validation', f'{key} 需要整数。') from None
+        if name=='storage_overview':
+            from .storage_cleanup import overview
+            with self.store.connect() as c:
+                return overview(self,c)
         if name=='upgrade_cleanup_preview':
             from .upgrade_storage import prune_snapshots,retain_count
             return prune_snapshots(self.root,retain_count(self.root))

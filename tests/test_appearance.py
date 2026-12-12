@@ -213,7 +213,16 @@ def test_settings_sections_have_compact_controls_and_accessible_fixed_actions(se
     dialog.resize(940,800);dialog.show();app.processEvents()
     report=Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR',str(tmp_path)))
     for index,label in ((0,'display'),(2,'codex'),(3,'data')):
-        dialog.tabs.setCurrentIndex(index);app.processEvents()
+        from PySide6.QtTest import QTest
+        dialog.tabs.setCurrentIndex(index)
+        if label=='data':
+            bridge.take('storage_overview')['callback']({
+                'created_at':'2026-01-20T08:30:00+00:00','state':'recorded',
+                'rehearsal':{'created_at':1768897800,'verified_at':1768898400,'newer_at':None},
+                'originals':{'count':8,'covered':8,'bytes':2097152},
+                'trash':{'count':1,'covered':1,'bytes':512},
+                'upgrade':{'count':3,'keep':3}})
+        QTest.qWait(700)
         page=dialog.tabs.widget(index)
         assert page.horizontalScrollBar().maximum()==0
         groups=page.findChildren(SettingsGroup)
@@ -886,3 +895,23 @@ def test_compact_desktop_header_preserves_navigation_and_search(app,tmp_path,the
         window.close()
         wait(app,lambda:not window.bridge.workers_running())
         window.deleteLater();app.processEvents()
+
+
+def test_data_status_uses_latest_read_only_result_and_separates_cleanup(settings):
+    from PySide6.QtWidgets import QPushButton
+    dialog, bridge = settings
+    assert all(item['name']!='storage_overview' for item in bridge.queries)
+    dialog.tabs.setCurrentIndex(dialog._data_tab)
+    first = bridge.take('storage_overview')
+    dialog.refresh_storage_overview()
+    latest = bridge.take('storage_overview')
+    latest['callback']({'upgrade':{'count':5, 'keep':5}, 'state':'missing',
+                        'originals':{'count':1,'bytes':150,'covered':None},
+                        'trash':{'count':0,'bytes':0,'covered':None}})
+    first['error']({'message':'out of order'})
+    text = dialog.storage_note.text()
+    assert '覆盖待核验' in text and '可释放空间待逐件预览' in text and '保留最近 5 份' in text
+    assert dialog.backup_button.objectName()=='Primary'
+    prune = next(b for b in dialog.findChildren(QPushButton) if b.text()=='清理备份快照')
+    assert prune.parent().parent() is not dialog.backup_button.parent().parent()
+    assert not bridge.commands

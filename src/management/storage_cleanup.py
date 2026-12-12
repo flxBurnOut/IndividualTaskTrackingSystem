@@ -1,6 +1,7 @@
 """User-selected local file cleanup. Business links live independently of the bytes."""
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 import shutil
 import uuid
@@ -60,7 +61,48 @@ def page(core,c,p):
     return {'items':items,'total':total,'next_offset':offset+limit if offset+limit<total else None}
 
 
-def selected_backup(core,p, *, required=False):
+def overview(core,c):
+    """Read metadata only. No file scan, cleanup authorization or caller-selected path."""
+    from . import upgrade_storage
+    errors = (BusinessError, ResourceError, OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError)
+    result = {'upgrade': None, 'rehearsal': None}
+    try:
+        snapshots = upgrade_storage.completed_snapshots(core.root)
+        result['upgrade'] = {'count': len(snapshots), 'last': snapshots[0][0] if snapshots else None,
+                             'keep': upgrade_storage.retain_count(core.root)}
+    except errors:
+        pass
+    receipt = c.execute("""SELECT created_at FROM all_receipts WHERE command='backup' AND epoch=?
+                           ORDER BY revision DESC LIMIT 1""", (core.store.meta(c,'epoch'),)).fetchone()
+    result['created_at'] = receipt[0] if receipt else None
+    # Count identical bytes once within each category, not once per business link.
+    groups = {}
+    for key, table in [('originals', 'library_files'), ('trash', 'storage_trash')]:
+        files = {(r[0],r[1]) for r in c.execute(f'SELECT DISTINCT sha256,size FROM {table}')}
+        groups[key] = files
+        result[key] = {'count': len(files), 'bytes': sum(size for _,size in files), 'covered': None}
+    try:
+        metadata = {}
+        path, manifest = selected_backup(core, {}, details=metadata)
+        if not path:
+            result['state'] = 'missing'
+            return result
+        assets = {(a['sha256'],a['size']) for a in manifest['assets']}
+        # Rehearsal and backup commands themselves also advance the revision.
+        newer = c.execute("""SELECT created_at FROM all_receipts WHERE epoch=? AND revision>?
+            AND command NOT IN ('backup','rehearse_backup') ORDER BY revision DESC LIMIT 1""",
+            (core.store.meta(c,'epoch'), metadata['revision'])).fetchone()
+        result['rehearsal'] = {**metadata, 'created_at':manifest['created_at'],
+                               'newer_at': newer[0] if newer else None}
+        for key, files in groups.items():
+            result[key]['covered'] = len(files & assets)
+        result['state'] = 'recorded'
+    except errors:
+        result['state'] = 'unavailable'
+    return result
+
+
+def selected_backup(core,p, *, required=False, details=None):
     from . import storage_migration, backup_v3
     from contextlib import closing
     value = p.get('snapshot')
@@ -76,10 +118,12 @@ def selected_backup(core,p, *, required=False):
     if base==core.root or core.root in base.parents:
         raise BusinessError('backup_required','请选择当前数据目录外的备份。')
     with backup_v3.vault(base):
-        manifest=storage_migration.proof_for(path)
+        manifest, proof = storage_migration.proof_for(path, include_receipt=True)
         with closing(backup_v3.read_database(path/'database.sqlite3',manifest)) as old, core.store.connect() as c:
             if core.store.meta(old,'epoch')!=core.store.meta(c,'epoch'):
                 raise BusinessError('backup_required','所选备份属于另一数据空间。')
+            if details is not None:
+                details.update(verified_at=proof['verified_at'], revision=core.store.meta(old,'revision'))
     return path,manifest
 
 

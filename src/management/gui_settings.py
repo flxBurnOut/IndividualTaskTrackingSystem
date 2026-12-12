@@ -321,46 +321,66 @@ class SettingsDialog(CodexSettingsControls, QDialog):
 
         data = QWidget()
         data_root = QVBoxLayout(data)
-        location_group=SettingsGroup('资料位置')
-        data_root.addWidget(location_group)
-        data_layout=location_group.layout()
-        location = SelectableText(f"当前数据位置\n{self.data_dir}")
-        data_layout.addWidget(location)
-        from .gui_library import open_library
-        originals=QPushButton('打开原文件目录')
-        originals.clicked.connect(lambda:open_library(self.bridge,self,originals,None,self.error))
-        original_actions=ActionRow();original_actions.addWidget(originals);data_layout.addWidget(original_actions)
-        from .gui_storage import StorageDialog
-        storage_button=QPushButton('存储与清理')
-        storage_button.clicked.connect(lambda:StorageDialog(self.bridge,self).exec())
-        original_actions.addWidget(storage_button)
-        backup_group=SettingsGroup('备份与恢复')
+        self._storage_generation = 0
+        backup_group = SettingsGroup('完整增量备份', '每次保存数据库和资料清单，相同内容在备份目录中只存一份。建议另选磁盘。')
         data_root.addWidget(backup_group)
-        data_layout=backup_group.layout()
-        data_note = QLabel("每份快照保存数据库和资料清单。相同内容在备份目录中共用一份。建议选择另一块磁盘，恢复时请选择一个新目录。")
-        data_note.setWordWrap(True)
-        data_layout.addWidget(data_note)
+        data_layout = backup_group.layout()
+        self.backup_button = QPushButton("创建增量备份")
+        self.backup_button.setObjectName('Primary')
+        self.backup_button.clicked.connect(self.backup)
+        refresh = QPushButton('刷新备份状态')
+        refresh.clicked.connect(self.refresh_storage_overview)
+        backup_actions = ActionRow()
+        backup_actions.addWidget(self.backup_button)
+        backup_actions.addWidget(refresh)
+        data_layout.addWidget(backup_actions)
         self.backup_cache = QCheckBox('包含可重建解析缓存')
         self.backup_references = QCheckBox('复制外部路径引用的文件')
         data_layout.addWidget(self.backup_cache)
         data_layout.addWidget(self.backup_references)
-        self.backup_button = QPushButton("创建增量备份")
-        self.backup_button.clicked.connect(self.backup)
-        review_originals=QPushButton('核对未登记原文件')
-        review_originals.clicked.connect(self.review_originals)
-        restore = QPushButton("恢复备份到新目录")
-        restore.clicked.connect(self.restore)
-        backup_actions=ActionRow();backup_actions.addWidget(self.backup_button);backup_actions.addWidget(restore);backup_actions.addWidget(review_originals);data_layout.addWidget(backup_actions)
+        self.storage_note = SelectableText('备份状态待核验')
+        data_layout.addWidget(self.storage_note)
+        self.data_result = QTextBrowser()
+        data_layout.addWidget(self.data_result)
+        self.data_result.hide()
+        self.data_result.setMaximumHeight(150)
+
+        verify = SettingsGroup('核验与恢复', '抽查只检查部分内容。恢复演练会验证完整快照，正式恢复请使用新目录。')
+        data_root.addWidget(verify)
         audit_actions = ActionRow()
-        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('恢复演练','rehearse'), ('清理备份快照', 'prune')]:
+        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('恢复演练','rehearse')]:
             button = QPushButton(label)
             button.clicked.connect(lambda _, selected=mode: self.audit_backup(selected))
             audit_actions.addWidget(button)
-        data_layout.addWidget(audit_actions)
-        self.data_result = QTextBrowser()
-        data_layout.addWidget(self.data_result, 1)
-        self.data_result.hide()
-        self.data_result.setMaximumHeight(150)
+        restore = QPushButton("恢复备份到新目录")
+        restore.clicked.connect(self.restore)
+        audit_actions.addWidget(restore)
+        verify.layout().addWidget(audit_actions)
+
+        location_group = SettingsGroup('资料位置')
+        data_root.addWidget(location_group)
+        location_group.layout().addWidget(SelectableText(f"当前数据位置\n{self.data_dir}"))
+        from .gui_library import open_library
+        originals = QPushButton('打开原文件目录')
+        originals.clicked.connect(lambda:open_library(self.bridge,self,originals,None,self.error))
+        review_originals = QPushButton('核对未登记原文件')
+        review_originals.clicked.connect(self.review_originals)
+        original_actions = ActionRow()
+        original_actions.addWidget(originals)
+        original_actions.addWidget(review_originals)
+        location_group.layout().addWidget(original_actions)
+
+        cleanup = SettingsGroup('存储与清理', '移入回收站后可还原。仅清理本地文件会保留记录。永久删除前请逐件核对关联和已验证备份。')
+        data_root.addWidget(cleanup)
+        storage_button = QPushButton('存储与清理')
+        storage_button.clicked.connect(self.open_storage)
+        prune = QPushButton('清理备份快照')
+        prune.setObjectName('Danger')
+        prune.clicked.connect(lambda: self.audit_backup('prune'))
+        cleanup_actions = ActionRow()
+        cleanup_actions.addWidget(storage_button)
+        cleanup_actions.addWidget(prune)
+        cleanup.layout().addWidget(cleanup_actions)
         maintenance_group=SettingsGroup('高级维护','规则和扩展适合需要进一步定制时使用。')
         data_root.addWidget(maintenance_group)
         data_layout=maintenance_group.layout()
@@ -376,7 +396,8 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         advanced.toggled.connect(advanced_tabs.setVisible)
         data_layout.addWidget(advanced_tabs)
         data_root.addStretch()
-        add_page(data, '数据与高级')
+        self._data_tab = add_page(data, '数据与高级')
+        tabs.currentChanged.connect(lambda index: self.refresh_storage_overview() if index == self._data_tab else None)
         from .gui_agent_connections import AgentConnectionsPage
         self.agent_connections = AgentConnectionsPage(data_dir, self)
         add_page(self.agent_connections, "助手连接")
@@ -846,6 +867,31 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         self.load()
         self.saved({})
 
+    def refresh_storage_overview(self):
+        if self._models_closed:
+            return
+        from .gui_storage import overview_text
+        self._storage_generation += 1
+        generation = self._storage_generation
+        self.storage_note.setText('正在读取备份与演练记录…')
+        def display(result):
+            if not self._models_closed and generation == self._storage_generation:
+                self.storage_note.setText(overview_text(result))
+        self.bridge.query('storage_overview', display, lambda error: display(None))
+
+    def open_storage(self):
+        from .gui_storage import StorageDialog
+        StorageDialog(self.bridge,self).exec()
+        self.refresh_storage_overview()
+
+    def _storage_result(self, message):
+        if self._models_closed:
+            return
+        self.data_result.setPlainText(message)
+        self.data_result.show()
+        self.tabs.widget(self._data_tab).ensureWidgetVisible(self.data_result)
+        self.refresh_storage_overview()
+
     def review_originals(self):
         from .gui_academic import OriginalsDialog
         OriginalsDialog(self.bridge,self).exec()
@@ -860,16 +906,21 @@ class SettingsDialog(CodexSettingsControls, QDialog):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         self.data_result.show()
+        self.backup_button.setEnabled(False)
         self.data_result.setPlainText("正在建立一致快照并核验资料…")
+        def finished(message):
+            if not self._models_closed:
+                self.backup_button.setEnabled(True)
+                self._storage_result(message)
         self.bridge.command("backup", {"target_dir":target,"include_cache":self.backup_cache.isChecked(),
-            "include_references":self.backup_references.isChecked()}, lambda r: self.data_result.setPlainText("备份结果\n" + readable(r.get("result", r))), self.error)
+            "include_references":self.backup_references.isChecked()}, lambda r: finished("备份结果\n" + readable(r.get("result", r))),
+            lambda e: finished(e.get('message','备份结果待核验')))
 
     def audit_backup(self, mode):
         path = QFileDialog.getExistingDirectory(self, '选择备份快照目录')
         if not path:
             return
-        self.data_result.show()
-        show = lambda result: self.data_result.setPlainText(readable(result.get('result', result)))
+        show = lambda result: self._storage_result(readable(result.get('result', result)))
         if mode=='rehearse':
             parent=QFileDialog.getExistingDirectory(self,'选择临时恢复演练目录，演练结束后回收副本')
             if parent:self.bridge.command('rehearse_backup',{'path':path,'work_parent':parent},show,self.error)
@@ -902,4 +953,5 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         target_dir = str(Path(target) / name)
         self.data_result.show()
         self.data_result.setPlainText("正在核验备份并恢复到新目录…")
-        self.bridge.command("restore_backup", {"path": path, "target_dir": target_dir,"summary_only":True}, lambda r: self.data_result.setPlainText("恢复结果\n" + readable(r.get("result", r)) + f"\n\n恢复的数据位置：{target_dir}\n关闭当前窗口后，可用启动器选择这个数据位置。"), self.error)
+        self.bridge.command("restore_backup", {"path": path, "target_dir": target_dir,"summary_only":True}, lambda r: self._storage_result("恢复结果\n" + readable(r.get("result", r)) + f"\n\n恢复的数据位置：{target_dir}\n关闭当前窗口后，可用启动器选择这个数据位置。"),
+            lambda e: self._storage_result(e.get("message", "恢复结果待核验")))
