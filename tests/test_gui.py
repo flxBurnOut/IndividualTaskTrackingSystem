@@ -63,7 +63,7 @@ def create(client, title, kind="task", data=None, parent_id=None):
     return client.command("create", {"type": kind, "title": title, "data": data or {}, "parent_id": parent_id})["result"]["entity"]
 
 
-def test_codex_connection_entry_stays_visible_across_all_enabled_states(app, window, monkeypatch):
+def test_codex_connection_alert_keeps_failures_visible_and_ready_in_menu(app, window, monkeypatch):
     # Exercise the display setting separately from connection permission. Avoid
     # an unrelated automatic probe replacing the explicitly selected UI states.
     monkeypatch.setattr(window.codex_connection, 'automatic', False)
@@ -73,8 +73,9 @@ def test_codex_connection_entry_stays_visible_across_all_enabled_states(app, win
     for state in ('checking', 'desktop_closed', 'connecting', 'ready', 'disconnected', 'unsupported', 'error'):
         window.codex_connection._set_state(state)
         app.processEvents()
-        assert window.codex_connection_panel.isVisible()
-        assert window.codex_connection_retry.isVisible()
+        assert window.codex_connection_panel.isVisible()==(state!='ready')
+        assert window.codex_connection_retry.isVisible()==(state!='ready')
+        assert 'Codex 协助' in [a.text() for a in window.tools_menu.actions()]
         assert window.codex_connection_note.text()
         assert '退出 Codex' not in window.codex_connection_note.text()
     calls = []
@@ -92,13 +93,13 @@ def test_codex_connection_entry_stays_visible_across_all_enabled_states(app, win
     window.codex_connection_retry.click()
     assert calls == ['connect_codex']
 
-def test_empty_five_navigation_and_form_create(app, window):
+def test_empty_three_navigation_and_form_create(app, window):
     assert '个人事务管理' in window.windowTitle() and 'Beta' not in window.windowTitle()
     brand = window.navigation_sidebar.findChild(QLabel, 'Brand')
     assert brand.isVisibleTo(window) and brand.text() == '个人事务'
     assert brand.accessibleName() == '个人事务管理'
     assert not window.brand_icon.pixmap().isNull()
-    assert [b.text().split("  ")[0] for b in window.nav_buttons.values()] == ["总览", "今天", "任务", "项目与课程", "复盘"]
+    assert [b.text().split("  ")[0] for b in window.nav_buttons.values()] == ["今天", "计划", "进度"]
     assert not window.today_page.has_plan
     assert Client(window.data_dir, autostart=False).query("state")["counts"] == {}
     form = EntityForm(window.bridge, window.capabilities, window)
@@ -235,7 +236,7 @@ def test_header_search_accepts_text_and_keyboard_without_retyping(app, window, m
             window.search_dialog.reject()
 
 
-def test_habits_and_assistant_have_independent_visible_entries(app, window, monkeypatch):
+def test_habits_and_assistant_remain_in_tools_menu(app, window, monkeypatch):
     from types import SimpleNamespace
     from management import gui_workflows
     client = Client(window.data_dir, autostart=False)
@@ -248,14 +249,15 @@ def test_habits_and_assistant_have_independent_visible_entries(app, window, monk
         def exec(self): calls.append('habits')
         def deleteLater(self): pass
     monkeypatch.setattr(gui_workflows, 'HabitsDialog', Habits)
-    assert not window.habits_button.isHidden() and not window.assistant_button.isHidden()
-    window.habits_button.click()
+    actions={a.text():a for a in window.tools_menu.actions()}
+    assert window.tools_button.isVisible() and {'新建','日常习惯','Codex 协助','版本与更新','使用指南','数据与备份'}<=actions.keys()
+    actions['日常习惯'].trigger()
     window.today_page.habits_button.click()
     window.open_settings(page='日常习惯')
     window.open_settings(page='复盘时间')
     assert calls == ['habits', 'habits', 'habits', 'reminders', 'habits']
     monkeypatch.setattr(window, 'open_settings', lambda *args, **kwargs: calls.append(kwargs.get('page')))
-    window.assistant_button.click()
+    actions['Codex 协助'].trigger()
     assert calls[-1] == 'Codex 协助'
     assert client.state()['revision'] == before
 
@@ -344,7 +346,7 @@ def test_ten_extensions_keep_five_navigation_and_typed_fields(app, window):
         client.command("install_module", {"manifest": {"id": module, "version": 1, "types": [{"id": module + ".record", "label": f"合成类型 {index}", "section": "projects", "parent_types": [None], "fields": [{"id": "amount", "label": "计量", "type": "number"}]}]}})
     window.load_capabilities()
     wait(app, lambda: "synthetic9.record" in window.type_map)
-    assert [b.text().split("  ")[0] for b in window.nav_buttons.values()] == ["总览", "今天", "任务", "项目与课程", "复盘"]
+    assert [b.text().split("  ")[0] for b in window.nav_buttons.values()] == ["今天", "计划", "进度"]
     assert len(window.create_menu.actions()) == 6
     assert all("合成类型" not in action.text() for action in window.create_menu.actions())
     form = EntityForm(window.bridge, window.capabilities, window, default_type="synthetic9.record")

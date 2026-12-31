@@ -529,7 +529,7 @@ async def main(work_dir, report_path):
         assert report['gui']['loaded'] and report['gui']['visible']
         assert gui.returncode == 0 and report['gui']['onboarding']['passed']
         # The promoted workbench adds independent habits and assistant entries.
-        assert report['gui']['onboarding']['steps'] == 9 and report['gui']['onboarding']['progress_saved']
+        assert report['gui']['onboarding']['steps'] == 6 and report['gui']['onboarding']['progress_saved']
         assert client.state()['revision'] == before_onboarding
         report['fresh_empty_after_gui'] = client.state()['counts'] == {}
         skills=client.query('skills')['items'];assert any(x['id']=='course-notes' and x['instructions'] for x in skills)

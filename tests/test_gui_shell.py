@@ -281,9 +281,9 @@ def test_guides_cover_main_panels_without_changing_business_data(app_v2, shell, 
     client = Client(shell.data_dir, autostart=False)
     before = client.state()
     manager = shell.onboarding
-    assert shell.guide_button.text() == '使用指南'
+    assert shell.guide_menu.title() == '使用指南'
     evidence = capture_onboarding(shell, tmp_path / 'packaged-gui.json')
-    assert evidence['passed'] and evidence['progress_saved'] and evidence['steps'] == 9
+    assert evidence['passed'] and evidence['progress_saved'] and evidence['steps'] == 6
     assert Path(evidence['screenshot']).is_file()
     for section, key in [('dashboard', 'dashboard'), ('today', 'today'),
                          ('tasks', 'tasks'), ('projects', 'projects'), ('reviews', 'review.daily')]:
@@ -656,10 +656,10 @@ def test_first_visits_offer_guides_after_loading_and_direct_review_entry(app_v2,
         # production requirement that tutorials never steal another app's focus.
         app_v2.setActiveWindow(shell)
     manager = shell.onboarding
-    wait(app_v2, lambda: manager.active_key == 'dashboard')
-    manager.overlay.skip_button.click()
-    shell.navigate('today')
     wait(app_v2, lambda: manager.active_key == 'today')
+    manager.overlay.skip_button.click()
+    shell.navigate('progress')
+    wait(app_v2, lambda: manager.active_key == 'dashboard')
     manager.overlay.skip_button.click()
     shell.open_review(QDate.currentDate().toString('yyyy-MM-dd'))
     wait(app_v2, lambda: manager.active_key == 'review.daily')
@@ -841,10 +841,25 @@ def test_backup_notice_rechecks_without_stacking_and_opens_settings(app_v2,shell
     assert shell.backup_notice.isHidden()
 
 
-def test_five_sections_six_creation_types_and_removed_toolbar(app_v2, shell):
-    assert list(shell.nav_buttons) == ["dashboard", "today", "tasks", "projects", "reviews"]
-    assert [widget.text().split("  ")[0] for widget in shell.nav_buttons.values()] == ["总览", "今天", "任务", "项目与课程", "复盘"]
-    assert shell.section == "dashboard" and not shell.review_pending
+def test_three_routes_six_creation_types_and_secondary_views(app_v2, shell):
+    assert list(shell.nav_buttons) == ["today", "plan", "progress"]
+    assert [widget.text().split("  ")[0] for widget in shell.nav_buttons.values()] == ["今天", "计划", "进度"]
+    assert shell.section == "today" and not shell.review_pending
+    assert shell.pages.currentWidget() is shell.today_page
+    for i,parent in enumerate(('today','plan','progress')):
+        shell.route_shortcuts[i].activated.emit()
+        assert shell.main_section==parent and shell.nav_buttons[parent].isChecked()
+    shell.context_actions['projects'].click()
+    assert shell.section=='projects' and shell.main_section=='progress'
+    shell.context_actions['back'].click()
+    assert shell.section=='dashboard'
+    shell.context_actions['weekly'].click()
+    assert shell.section=='reviews' and shell.main_section=='progress'
+    shell.review_page.tabs.setCurrentIndex(0)
+    assert shell.main_section=='today'
+    shell.context_actions['back'].click()
+    assert shell.section=='today'
+    wait(app_v2,lambda:not shell.bridge.callbacks)
     assert [action.text() for action in shell.create_menu.actions()] == ["任务", "项目", "课程", "活动", "分类", "目标"]
     buttons = {button.text() for button in shell.findChildren(QPushButton)}
     assert not {"快速记录", "后台结果", "通知", "收藏", "更多操作", "写下本期回顾"} & buttons
@@ -1255,7 +1270,7 @@ def test_habits_guide_and_chart_preferences_apply_through_real_service(app_v2, s
                 return max(card.mapTo(body, QPoint(0, 0)).y() + card.height() for card in page.metric_cards) <= heading.mapTo(body, QPoint(0, 0)).y()
             wait(app_v2, chart_layout_ready)
             assert page.horizontalScrollBar().maximum() == 0
-            assert not shell.habits_button.visibleRegion().isEmpty()
+            assert not shell.tools_button.visibleRegion().isEmpty()
             assert not shell.search_input.visibleRegion().isEmpty()
             settle_visuals(app_v2, shell)
             assert shell.grab().save(str(folder / ('custom-charts-' + theme + '.png')))
@@ -1345,7 +1360,7 @@ def test_real_navigation_renders_distinct_entrance_frames_after_layout_and_setti
         shell.notice.setText('Temporary visual acceptance notice')
         shell.notice.show()
         app_v2.processEvents()
-        QTest.mouseClick(shell.nav_buttons['tasks'], Qt.MouseButton.LeftButton)
+        QTest.mouseClick(shell.nav_buttons['plan'], Qt.MouseButton.LeftButton)
         wait(app_v2, lambda: shell.page_transition.animation.state() == QAbstractAnimation.State.Running
              and .90 < shell.page_transition._veil.opacity < 1.0)
         assert shell.section == 'tasks' and shell.page_transition._veil.isVisible()

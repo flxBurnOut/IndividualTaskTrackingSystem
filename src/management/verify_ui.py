@@ -88,7 +88,7 @@ def capture_onboarding(window, report_path):
     app = QApplication.instance()
     app.setActiveWindow(window)
     manager = window.onboarding
-    if not manager.show('dashboard'):
+    if not manager.show('today'):
         raise RuntimeError('The packaged onboarding entry could not be opened')
     app.processEvents()
     overlay = manager.overlay
@@ -102,7 +102,7 @@ def capture_onboarding(window, report_path):
         overlay.next_button.click()
         app.processEvents()
     progress = json.loads((window.data_dir / 'ui-onboarding.json').read_text('utf-8'))
-    if manager.overlay is not None or progress.get('seen', {}).get('dashboard') != 'completed':
+    if manager.overlay is not None or progress.get('seen', {}).get('today') != 'completed':
         raise RuntimeError('The packaged onboarding did not finish and save its progress')
     return {'passed': True, 'steps': count, 'progress_saved': True, 'screenshot': str(screenshot)}
 

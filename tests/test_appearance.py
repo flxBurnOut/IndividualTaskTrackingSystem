@@ -609,7 +609,7 @@ def test_retired_visual_request_keeps_current_ui_drafts_and_native_window(app, t
             assert not (window.windowFlags() & Qt.WindowType.FramelessWindowHint)
             assert core.query('state') == before
             assert visual_style() == 'glass'
-            assert not window.nav_buttons['tasks'].icon().isNull()
+            assert not window.nav_buttons['plan'].icon().isNull()
         assert not (core.root / 'ui-visual.json').exists()
     finally:
         if dialog:
@@ -885,7 +885,7 @@ def test_compact_desktop_header_preserves_navigation_and_search(app,tmp_path,the
         wait(app,lambda:window.type_map and not window.bridge.callbacks)
         assert not window.brand_icon.pixmap().isNull()
         assert window.header_panel.height() < 90
-        assert window.search_input.width()>=190 and window.update_button.isVisible()
+        assert window.search_input.width()>=190 and window.tools_button.isVisible() and '版本与更新' in [a.text() for a in window.tools_menu.actions()]
         assert window.navigation_sidebar.width() < (205 if size==13 else 290)
         assert all(not b.icon().isNull() and b.width()>=b.sizeHint().width() for b in window.nav_buttons.values())
         assert window.page_title.toolTip()

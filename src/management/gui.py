@@ -23,7 +23,15 @@ from .gui_review import ReviewPage
 from .gui_calendar import install_calendar
 from .branding import APP_NAME
 
-NAVIGATION = [("dashboard", "总览"), ("today", "今天"), ("tasks", "任务"), ("projects", "项目与课程"), ("reviews", "复盘")]
+NAVIGATION = [('today','今天'), ('plan','计划'), ('progress','进度')]
+PARENTS = {'today':'today', 'tasks':'plan', 'dashboard':'progress', 'projects':'progress', 'reviews':'today'}
+TITLES = {
+    'today': ('今天','核对当天安排、执行反馈和截止风险'),
+    'tasks': ('计划','查找待办，调整计划和固定课表'),
+    'dashboard': ('进度','从汇总查看项目、课程和每周回顾'),
+    'projects': ('项目与课程','查看所属任务、资料、笔记与历史'),
+    'reviews': ('复盘','补录反馈并查看一周的变化'),
+}
 from .appearance import normalize_appearance, assistants_visible
 from .gui_theme import apply_appearance, current_appearance, stylesheet, bind_theme
 from .gui_materials import AppCanvas, GlassPanel, NavigationButton, PageTransition
@@ -193,7 +201,7 @@ class MainWindow(QMainWindow):
         self.bridge.failed.connect(self.show_error)
         self.bridge.activity.connect(self.activity_changed)
         self.type_map, self.capabilities = {}, {"types": []}
-        self.section = "dashboard"
+        self.section = "today"
         self.change_cursor = None
         self.change_epoch = None
         self.poll_pending = self.closed = self.close_requested = False
@@ -273,27 +281,34 @@ class MainWindow(QMainWindow):
             side.addWidget(widget)
         side.addStretch()
         from .gui_menu import MenuButton
-        self.new_button = MenuButton("＋ 新建")
-        self.new_button.setObjectName("Primary")
-        self.create_menu = QMenu(self.new_button)
-        self.new_button.setMenu(self.create_menu)
-        side.addWidget(self.new_button)
-        self.habits_button = make_button('日常习惯', self.open_habits)
-        self.habits_button.setToolTip('设置安排习惯、计划时长、留空时段与日期提醒')
-        side.addWidget(self.habits_button)
-        self.assistant_button = make_button('Codex 协助', lambda: self.open_settings(page='Codex 协助'))
-        self.assistant_button.setToolTip('查看助手设置与连接状态；打开此页不会启用助手')
-        side.addWidget(self.assistant_button)
-        self.guide_button = MenuButton("使用指南")
-        self.guide_button.setToolTip("重新查看功能介绍，或设置自动介绍")
-        self.guide_menu = QMenu(self.guide_button)
+        self.tools_button = MenuButton('更多')
+        self.tools_button.setAccessibleName('更多操作与使用指南')
+        self.tools_menu = QMenu(self.tools_button)
+        self.tools_button.setMenu(self.tools_menu)
+        self.create_menu = self.tools_menu.addMenu('新建')
+        self.tools_menu.addAction('全部任务',lambda: self.navigate('tasks'))
+        self.tools_menu.addAction('日常习惯',self.open_habits)
+        self.tools_menu.addAction('助手处理记录',self.open_jobs)
+        self.tools_menu.addAction('Codex 协助',lambda:self.open_settings(page='Codex 协助'))
+        self.tools_menu.addSeparator()
+        self.tools_menu.addAction('数据与备份',lambda:self.open_settings(page='数据与高级'))
+        self.tools_menu.addAction('版本与更新',self.open_update)
+        self.guide_menu = self.tools_menu.addMenu('使用指南')
         self.guide_current = self.guide_menu.addAction("重看当前面板介绍")
         self.guide_intro = self.guide_menu.addAction("查看入门导览")
         self.guide_menu.addSeparator()
         self.guide_automatic = self.guide_menu.addAction("自动介绍新面板")
         self.guide_automatic.setCheckable(True)
-        self.guide_button.setMenu(self.guide_menu)
-        side.addWidget(self.guide_button)
+        side.addWidget(self.tools_button)
+        self.settings_button = make_button("设置", self.open_settings)
+        self.settings_button.setObjectName("QuietButton")
+        side.addWidget(self.settings_button)
+        self.route_shortcuts=[]
+        for i,(key,label) in enumerate(NAVIGATION,1):
+            shortcut=QShortcut(QKeySequence(f'Ctrl+{i}'),self)
+            shortcut.activated.connect(lambda k=key:self.navigate(k))
+            self.route_shortcuts.append(shortcut)
+            self.nav_buttons[key].setToolTip(f'{label}  Ctrl+{i}')
         side.addWidget(plain_label("本地保存 · 同一份记录", "SidebarHint"))
         outer.addWidget(sidebar)
         main = QWidget()
@@ -304,8 +319,8 @@ class MainWindow(QMainWindow):
         header = self.header_layout = QHBoxLayout(self.header_panel)
         heading = QVBoxLayout()
         heading.setSpacing(0)
-        self.page_title = plain_label("总览", "PageTitle")
-        self.page_subtitle = plain_label("日期、本周安排与当前进展。", "PageSubtitle")
+        self.page_title = plain_label("今天", "PageTitle")
+        self.page_subtitle = plain_label(TITLES["today"][1], "PageSubtitle")
         heading.addWidget(self.page_title)
         self.page_subtitle.setParent(self.header_panel)
         self.page_subtitle.hide()
@@ -323,16 +338,21 @@ class MainWindow(QMainWindow):
         self.search_symbol = self.search_input.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
         self.search_shortcut = QShortcut(QKeySequence('Ctrl+K'), self)
         self.search_shortcut.activated.connect(self.focus_search)
-        self.settings_button = make_button("设置", self.open_settings)
-        self.settings_button.setObjectName("QuietButton")
+        self.context_actions = {}
+        for key,label,callback in [
+                ('daily','每日复盘',lambda:self.open_review(self.today_page.date_iso())),
+                ('manual','详细安排',lambda:self.manual_plan(self.today_page.date_iso())),
+                ('week','每周课表',lambda:self.open_timetable(self.today_page.date_iso())),
+                ('projects','项目与课程',self.open_project),
+                ('weekly','每周回顾',lambda:self.open_review(self.today_page.date_iso(),'weekly')),
+                ('back','返回',self.return_to_main)]:
+            button=make_button(label,lambda _checked=False,action=callback:action())
+            button.setObjectName('QuietButton')
+            self.context_actions[key]=button
+            header.addWidget(button)
         header.addWidget(self.search_input)
-        header.addWidget(self.settings_button)
-        self.update_button = make_button('版本与更新', self.open_update)
-        self.update_button.setObjectName('QuietButton')
-        header.addWidget(self.update_button)
         self.jobs_button = make_button('助手处理记录', self.open_jobs)
         self.jobs_button.hide()
-        header.addWidget(self.jobs_button)
         main_layout.addWidget(self.header_panel)
         self.notice = plain_label("", "Notice")
         self.notice.hide()
@@ -365,13 +385,14 @@ class MainWindow(QMainWindow):
             self.workspace_page.sidebar_collapsed_changed.connect(self.save_workspace_sidebar)
         self.review_page = ReviewPage(self.bridge, self, on_changed=self.saved, on_codex=self.review_handoff)
         self.review_page.has_pending.connect(self.pending_review_changed)
+        self.review_page.tabs.currentChanged.connect(self.review_section_changed)
         self.dashboard_page = DashboardPage(self.bridge, self, on_today=self.open_today, on_timetable=self.open_timetable, on_projects=self.open_project, on_task=self.open_task)
         self.dashboard_page.error.connect(self.show_error)
         self.dashboard_page.review_attention.connect(self.review_attention_changed)
         for page in (self.dashboard_page, self.review_page):
             page.chart_settings_requested.connect(lambda key: self.open_settings(page='显示', chart_key=key))
-        self.pages.addWidget(self.dashboard_page)
         self.pages.addWidget(self.today_page)
+        self.pages.addWidget(self.dashboard_page)
         self.pages.addWidget(self.tasks_page)
         self.pages.addWidget(self.workspace_page)
         self.pages.addWidget(self.review_page)
@@ -384,6 +405,7 @@ class MainWindow(QMainWindow):
         self.activity_label = QLabel()
         self.statusBar().addWidget(self.connection_label, 1)
         self.statusBar().addPermanentWidget(self.activity_label)
+        self.statusBar().addPermanentWidget(self.jobs_button)
         self.backup_notice = make_button('', lambda: self.open_settings(page='数据与高级'))
         self.backup_notice.setObjectName('QuietButton')
         self.backup_notice.hide()
@@ -393,7 +415,7 @@ class MainWindow(QMainWindow):
         self._backup_check.timeout.connect(self.check_backup_health)
         self._backup_check.start()
         self._backup_generation = 0
-        self.nav_buttons["dashboard"].setChecked(True)
+        self._select_route("today")
 
     def refresh_global_metrics(self):
         self.navigation_sidebar.setObjectName('GlassSidebar')
@@ -417,7 +439,7 @@ class MainWindow(QMainWindow):
         if brand is not None:
             widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 66)
         widths.extend(button.fontMetrics().horizontalAdvance(button.text()) + 80 + round(12*scale)
-                      for button in (self.guide_button, self.assistant_button, self.habits_button))
+                      for button in (self.tools_button, self.settings_button))
         self.navigation_sidebar.setFixedWidth(max(widths))
         self.refresh_navigation_icons()
 
@@ -427,15 +449,10 @@ class MainWindow(QMainWindow):
         mark = size + 2
         self.brand_icon.setPixmap(symbol_icon('check', color('primary_text'), mark).pixmap(mark, mark))
         for key, button in self.nav_buttons.items():
-            button.setIcon(symbol_icon(key, color('primary') if button.isChecked() else color('muted'), size))
+            button.setIcon(symbol_icon({"plan":"tasks","progress":"reviews"}.get(key,key), color('primary') if button.isChecked() else color('muted'), size))
             button.setIconSize(QSize(size, size))
-        for button, name in ((self.habits_button, 'habits'), (self.assistant_button, 'assistant'),
-                             (self.guide_button, 'help'), (self.settings_button, 'settings'),
-                             (self.update_button, 'update')):
-            button.setIcon(symbol_icon(name, color('muted'), size))
-            button.setIconSize(QSize(size, size))
-        self.new_button.setIcon(symbol_icon('plus', color('primary_text'), size))
-        self.new_button.setText('新建')
+        self.tools_button.setIcon(symbol_icon('more',color('muted'),size))
+        self.settings_button.setIcon(symbol_icon('settings',color('muted'),size))
         self.search_symbol.setVisible(True)
         self.search_symbol.setIcon(symbol_icon('search', color('muted'), 16))
 
@@ -471,7 +488,7 @@ class MainWindow(QMainWindow):
     def show_codex_connection(self, value):
         if self.closed:
             return
-        self.codex_connection_panel.setVisible(value['required'] and self._assistants_visible)
+        self.codex_connection_panel.setVisible(value['required'] and self._assistants_visible and not value.get("ready"))
         self.codex_connection_note.setText(value['message'])
         self.codex_connection_retry.setVisible(True)
         self.codex_connection_retry.setText('检查连接' if value.get('ready') else '连接 Codex')
@@ -536,7 +553,7 @@ class MainWindow(QMainWindow):
                 dialog.set_assistants_visible(self._assistants_visible)
         self.codex_connection.configure(settings)
         self.show_codex_connection(self.codex_connection.snapshot())
-        self.jobs_button.setVisible(self._assistants_visible or self._assistant_work_pending)
+        self.jobs_button.setVisible(self._assistant_work_pending)
         self.refresh_assistant_activity()
         self._business_timezone = settings.get("timezone")
         self.today_page.business_timezone = self._business_timezone
@@ -586,31 +603,46 @@ class MainWindow(QMainWindow):
             self.show_error(error)
         self.bridge.command('settings', {'settings': {'appearance': {'workspace_sidebar_collapsed': wanted}}}, saved, failed)
 
-    def navigate(self, section):
-        if section not in dict(NAVIGATION):
-            return
-        self.section = section
-        if section == 'tasks': self.tasks_page.show_capture()
-        self.nav_buttons[section].setChecked(True)
+    def _select_route(self,section):
+        self.section=section
+        parent=PARENTS[section]
+        if section=='reviews' and self.review_page.tabs.currentIndex()==1:
+            parent='progress'
+        self.main_section=parent
+        self.nav_buttons[parent].setChecked(True)
         self.refresh_navigation_icons()
-        self.pages.setCurrentWidget({'dashboard': self.dashboard_page, 'today': self.today_page, 'tasks': self.tasks_page, 'projects': self.workspace_page, 'reviews': self.review_page}[section])
-        titles = {
-            "dashboard": ("总览", "日期、本周安排与当前进展。"),
-            "today": ("今天", "先看当天的安排，再开始行动。"),
-            "tasks": ("任务", "先记录，按需要整理与安排。"),
-            "projects": ("项目与课程", "沿着归属浏览，任务和文件都放在需要它们的地方。"),
-            "reviews": ("复盘", "按实际情况确认完成，再看一周的变化。"),
-        }
-        self.page_title.setText(titles[section][0])
-        self.page_subtitle.setText(titles[section][1])
-        self.page_title.setToolTip(titles[section][1])
-        self.page_title.setAccessibleDescription(titles[section][1])
+        actions={'today':('daily',),'tasks':('manual','week'),'dashboard':('projects','weekly')}
+        for name,button in self.context_actions.items():
+            button.setVisible(name in actions.get(section,('back',)))
+        self.context_actions['back'].setText('返回'+dict(NAVIGATION)[parent])
+        title,description=TITLES[section]
+        self.page_title.setText(title)
+        self.page_subtitle.setText(description)
+        self.page_title.setToolTip(description)
+        self.page_title.setAccessibleDescription(description)
+        self.pages.setCurrentWidget({'dashboard':self.dashboard_page,'today':self.today_page,
+            'tasks':self.tasks_page,'projects':self.workspace_page,'reviews':self.review_page}[section])
+
+    def navigate(self, section):
+        section={'plan':'tasks','progress':'dashboard'}.get(section,section)
+        if section not in PARENTS:
+            return
+        if section=='tasks':
+            self.tasks_page.show_capture()
+        self._select_route(section)
         self.notice.hide()
         self.refresh()
 
+    def review_section_changed(self,*_):
+        if self.section=='reviews':
+            self._select_route('reviews')
+
+    def return_to_main(self):
+        self.navigate(self.main_section)
+
     def show_intro(self):
-        self.navigate('dashboard')
-        self.onboarding.show('dashboard')
+        self.navigate('today')
+        self.onboarding.show('today')
 
     def refresh(self):
         if not self.type_map or self.closed:
@@ -670,11 +702,7 @@ class MainWindow(QMainWindow):
         self.bridge.query("get", loaded, self.show_error, id=identifier)
 
     def open_review(self, date, mode="daily"):
-        self.section = "reviews"
-        self.nav_buttons["reviews"].setChecked(True)
-        self.pages.setCurrentWidget(self.review_page)
-        self.page_title.setText("复盘")
-        self.page_subtitle.setText("按实际情况确认完成，再看一周的变化。")
+        self._select_route('reviews')
         self.review_page.set_date(date)
         self.review_page.tabs.setCurrentIndex(1 if mode == "weekly" else 0)
 
@@ -688,8 +716,10 @@ class MainWindow(QMainWindow):
 
     def update_review_indicator(self):
         pending = self.review_pending or self.review_attention
-        self.nav_buttons["reviews"].setText("复盘  ·" if pending else "复盘")
-        self.nav_buttons["reviews"].setToolTip("有尚未确认保存的选择" if self.review_pending else "当天仍有待复盘事项或缺少计划" if self.review_attention else "查看每日复盘与每周回顾")
+        button=self.context_actions['daily']
+        button.setText('每日复盘  ·' if pending else '每日复盘')
+        button.setToolTip('有待保存的选择' if self.review_pending else '当天仍有待核对事项' if self.review_attention else '查看并更正结果')
+        self.nav_buttons['today'].setText('今天  ·' if self.review_pending else '今天')
 
     def plan_with_codex(self, date, has_plan):
         verb = "调整" if has_plan else "生成"
@@ -798,7 +828,7 @@ class MainWindow(QMainWindow):
             active, awaiting = result['active'], result['awaiting_review']
             self._assistant_work_pending = bool(active or awaiting)
             self.jobs_button.setText(f'助手：{active} 项处理中 · {awaiting} 项待核对' if active or awaiting else '助手处理记录')
-            self.jobs_button.setVisible(self._assistants_visible or self._assistant_work_pending)
+            self.jobs_button.setVisible(self._assistant_work_pending)
         def failed(_error):
             self._assistant_activity_pending = False
             # An optional status read must not interrupt manual work.

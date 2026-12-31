@@ -5,6 +5,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 
 _PATHS = {
+    'more': '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
     'dashboard': '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
     'today': '<rect x="3" y="5" width="18" height="16" rx="4"/><path d="M7 3v4m10-4v4M3 10h18"/><circle cx="12" cy="15" r="2"/>',
     'tasks': '<rect x="3" y="4" width="18" height="16" rx="4"/><path d="m6 9 1.5 1.5L10 8m-4 7 1.5 1.5L10 14m3-5h5m-5 6h5"/>',

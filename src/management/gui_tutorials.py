@@ -41,22 +41,19 @@ def install_main_tutorials(window):
     ready = window.onboarding_ready
     page = window.dashboard_page
     manager.watch('dashboard', page, lambda: [
-        TourStep(page.date, '欢迎使用个人事务管理', '总览先显示接下来的安排、今天到期和过期待核对的数量，下方可查看统计与本周日程。接下来用几步认识常用入口；也可以随时跳过。'),
-        TourStep(window.nav_buttons['tasks'], '从这里切换面板', '“任务”快速记录与整理待办；“今天”按日期安排与执行；“项目与课程”整理任务和资料；“复盘”记录实际结果。'),
-        TourStep(window.new_button, '先记录需要做的事', '从“新建”创建任务、项目、课程、活动、分类或目标。任务可以归属到项目或课程，方便后续安排。'),
-        TourStep(window.search_input, '直接输入名称查找', '在这里输入任务、项目或课程名称并按 Enter。Ctrl+K 可快速聚焦；搜索结果支持翻页，选中后点击打开或按 Enter。'),
-        TourStep(window.habits_button, '单独管理日常习惯', '在左下角直接设置日常容量、提醒、保护时段和安排偏好，不需要进入软件设置。'),
-        TourStep(window.assistant_button, '需要时再连接 Codex', '随时从这里查看 Codex 协助设置和连接状态。打开设置不会启用助手，基础记录与手动安排也不需要连接。'),
-        TourStep(window.settings_button, '调整显示与数据设置', '这里调整显示、课表和数据备份等软件设置。日常习惯有独立入口。'),
-        TourStep(window.update_button, '关闭窗口后，后台仍可运行', '在“版本与更新”核对版本和数据位置。要完全退出，请在 Windows 通知区域右键软件图标，选择“退出软件与后台”。'),
-        TourStep(window.guide_button, '需要时再来看', '“使用指南”可以重看当前面板介绍、回到入门导览，或关闭新面板的自动介绍。引导中的高亮只用于讲解，不会执行按钮操作。'),
+        TourStep(page.date, '查看进度', '这里按当天和本周汇总已保存的进展。未反馈与未完成分开统计。'),
+        TourStep(window.context_actions['projects'], '从进展到资料', '查看各学期的课程与项目，打开任务、笔记和原件。'),
+        TourStep(window.context_actions['weekly'], '回看一周', '打开每周回顾，再点具体日期查看记录。'),
+        TourStep(window.search_input, '按名称查找', 'Ctrl+K 聚焦搜索，输入名称后按 Enter。'),
     ], host=window, ready=ready)
     today = window.today_page
     manager.watch('today', today, lambda: [
         TourStep(today.date, '先确认要安排的日期', '切换日期后，这里会显示那一天的计划与固定安排。可以补记过去，也可以提前安排。'),
         TourStep(lambda: first_visible(getattr(today, 'quick_input', None), today.manual_button), '先添加一件事', '输入任务后会加入按钮上标明的日期，也可从已有任务中选择。需要调整整天顺序和时间时再打开详细安排。'),
         TourStep(lambda: first_visible(*today.plan_box.findChildren(QPushButton, 'ReviewChoice'), today.manual_button), '在当天安排中记录实际结果', '有当天安排后，点击完成或其他反馈会立即保存，并同步到复盘；请按实际情况选择。还没有计划时，可以先“安排这一天”。'),
-        TourStep(today.habits_button, '固定框架与日常习惯', '“日常习惯”设置提醒、准备待办和安排偏好；“每周课表”查看固定时段。固定课表和每日计划分别维护。'),
+        TourStep(window.nav_buttons['plan'], '调整计划', '从计划查看每周课表、已有任务和详细安排。用 Ctrl+1、2、3 可切换三个主入口。'),
+        TourStep(window.nav_buttons['progress'], '查看进度', '从进度进入项目与课程或打开每周回顾。'),
+        TourStep(window.tools_button, '更多操作', '这里保留新建、日常习惯、助手、数据备份、版本更新与使用指南。Ctrl+K 可以搜索事项。'),
     ], host=window, ready=ready)
     tasks = window.tasks_page
     manager.watch('tasks', tasks, lambda: [
@@ -68,7 +65,7 @@ def install_main_tutorials(window):
     manager.watch('projects', workspace, lambda: [
         TourStep(lambda: first_visible(workspace.expand_directory_button, *workspace.directory_panel.findChildren(QLabel, 'SectionHeading')), '按归属整理事项', '在标题下方展开目录，选择项目或课程；目录收起时先点击“展开目录”。拖动事项会修改真实归属。'),
         TourStep(lambda: visible_button(workspace.content, '＋ 添加', '新建项目', '新建课程'), '任务和资料放在所属事项里', '打开项目或课程后，通过“＋ 添加”加入任务、资料、笔记或日程。还没有所属事项时，可以先新建；各列表底部支持翻页。'),
-        TourStep(window.new_button, '从新建开始', '还没有项目或课程时，先在这里创建。随后进入它的详情，逐步补充任务和资料。'),
+        TourStep(window.tools_button, '从更多进入新建', '可手动创建项目或课程，再进入详情补充任务和资料。'),
     ], host=window, ready=ready)
     review = window.review_page
     manager.watch('review.daily', review.daily_tab, lambda: [
