@@ -60,7 +60,7 @@ def _item(core, c, event, day, presenter):
             'can_review': started and not event['archived']}
 
 
-def project(core, c, day):
+def project(core, c, day, *, continuations=None):
     from .presentation import Presenter
     presenter = Presenter(core, c)
     events, _ = core._events(c, day)
@@ -75,7 +75,15 @@ def project(core, c, day):
             instant=local_datetime(dt.date.fromisoformat(event['occurrence_date']),h*60+m,ZoneInfo(data.get('timezone') or str(zone)))
             return instant.astimezone(zone).date().isoformat()==day
         except ValueError:return True
-    items = {identity(e['id'], e['occurrence_date']): _item(core,c,e,day,presenter) for e in events if starts_today(e)}
+    items = {}
+    for event in events:
+        if starts_today(event):
+            items[identity(event['id'],event['occurrence_date'])]=_item(core,c,event,day,presenter)
+        elif continuations is not None:
+            # After midnight show the occupied interval without creating a second review.
+            continuations.append({'title':event['title'],'display_title':presenter.fields(event)['display_title'],
+                                  'start':_clock(event['start_minute']),'end':_clock(event['end_minute']),
+                                  'fixed_schedule':True,'continued':True})
     # Include recorded history even after the source schedule changed or cancelled.
     records = {row['item_id']: row for row in c.execute(
         'SELECT * FROM occurrence_reviews WHERE business_date=?', (day,))}

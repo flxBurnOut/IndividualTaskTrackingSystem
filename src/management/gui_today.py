@@ -6,6 +6,7 @@ from PySide6.QtCore import QDate, QTime, QEvent, Qt, Signal, QTimer
 from PySide6.QtWidgets import QDateEdit, QDialog, QDialogButtonBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget, QSizePolicy, QLayout
 from .gui_workspace import CountProgress, clear_layout, make_button, plain_label
 from .gui_layout import ActionRow, ReadingLabel
+from .gui_schedule import agenda_groups, business_clock, schedule, summary_text
 
 WARNING_CATEGORIES = [('all', '全部需要留意'), ('today', '今天到期'), ('past', '已过日期，结果待核对'), ('upcoming', '近期提醒'), ('unknown', '日期待确认')]
 from .gui_write_state import UNKNOWN_WRITES, DAY_WRITE_REJECTIONS as REJECTED_WRITES, write_result_unknown
@@ -13,22 +14,8 @@ from .gui_write_state import UNKNOWN_WRITES, DAY_WRITE_REJECTIONS as REJECTED_WR
 
 def next_plan_item(items, day, today, now):
     """Keep the user's sequence for untimed work. Elapsed time is never feedback."""
-    if day < today:
-        return None
-    candidates = []
-    for item in items:
-        if item.get('reported') or item.get('result') or item.get('target_archived'):
-            continue
-        start = QTime.fromString(str(item.get('start','')), 'HH:mm')
-        end = QTime.fromString(str(item.get('end','')), 'HH:mm')
-        if not start.isValid():
-            if not candidates:
-                return item
-            break
-        if day == today and start < now and not (end.isValid() and (now < end or end < start)):
-            continue
-        candidates.append((start,item))
-    return min(candidates,key=lambda pair:pair[0])[1] if candidates else None
+    groups = agenda_groups(items,day,today,now)
+    return groups[0][1][0] if groups else None
 
 
 class DayTaskPicker(QDialog):
@@ -127,7 +114,8 @@ class TodayPage(QWidget):
         previous = make_button("‹", lambda: self.date.setDate(self.date.date().addDays(-1)))
         previous.setFixedWidth(35)
         row.addWidget(previous)
-        self.date = QDateEdit(QDate.currentDate())
+        self.business_timezone = None
+        self.date = QDateEdit(business_clock()[0])
         self.date.setCalendarPopup(True)
         self.date.setDisplayFormat("yyyy 年 M 月 d 日")
         self.date.dateChanged.connect(self.refresh)
@@ -136,7 +124,7 @@ class TodayPage(QWidget):
         following = make_button("›", lambda: self.date.setDate(self.date.date().addDays(1)))
         following.setFixedWidth(35)
         row.addWidget(following)
-        today_button = make_button("回到今天", lambda: self.date.setDate(QDate.currentDate()))
+        today_button = make_button("回到今天", lambda: self.date.setDate(business_clock(self.business_timezone)[0]))
         row.addWidget(today_button)
         self.timetable_button = make_button("每周课表", lambda: on_timetable(self.date_iso()) if on_timetable else None)
         row.addWidget(self.timetable_button)
@@ -311,7 +299,8 @@ class TodayPage(QWidget):
             self.review_result = result
             self.has_plan = bool(result.get("has_plan"))
             needs_review = not result.get("can_review", self.has_plan) or (result.get("summary") or {}).get("pending_review", (result.get("summary") or {}).get("unreported", 0)) > 0
-            self.review_attention.emit(needs_review and self.date.date() <= QDate.currentDate())
+            self.business_timezone = result.get('timezone',self.business_timezone)
+            self.review_attention.emit(needs_review and self.date.date() <= business_clock(self.business_timezone)[0])
             self.manual_button.setText("详细安排…")
             self.plan_button.setText("请助手调整" if self.has_plan else "请助手给建议")
             self.plan_button.setVisible(self.assistants_visible)
@@ -489,6 +478,9 @@ class TodayPage(QWidget):
             self.plan_layout.addWidget(plain_label("今天的安排", "SectionHeading"))
             self.plan_layout.addWidget(plain_label("正在读取当天计划…", "Quiet"))
             return
+        groups = schedule(result,self.date.date())
+        if groups and (len(groups)>1 or groups[0][0]!='可自主安排'):
+            self.plan_layout.addWidget(self._reading_label(summary_text(groups),'Body'))
         if not result.get("can_review", result.get("has_plan")):
             # Keep wrapped labels at the width used by the parent layout's
             # height-for-width calculation. AlignLeft on the *layout item*
@@ -506,7 +498,7 @@ class TodayPage(QWidget):
         header = QHBoxLayout()
         title = plan.get("title") or "当天固定安排"
         if title == self.date_iso() + " 的计划":
-            title = '今天的安排' if self.date.date()==QDate.currentDate() else '当天安排'
+            title = '今天的安排' if self.date.date()==business_clock(self.business_timezone)[0] else '当天安排'
         heading = self._reading_label(title, "SectionHeading")
         header.addWidget(heading, 1)
         mode = {"standard": "常规", "low_state": "低精力", "no_precise_time": "按先后", "rest": "休息"}.get(plan.get("mode"), "")
@@ -516,9 +508,9 @@ class TodayPage(QWidget):
         items = result.get("items", [])
         if not items:
             self.plan_layout.addWidget(plain_label("今天以休息为主。" if plan.get("mode") == "rest" else "这份计划没有安排任务条目。", "Body"))
-        next_item = next_plan_item(items, self.date.date(), QDate.currentDate(), QTime.currentTime())
+        highlighted = {id(item):label for label,rows in groups for item in (rows if label=='当前时段' else rows[:1])}
         for item in items:
-            self.plan_layout.addWidget(self.plan_row(item, upcoming=item is next_item))
+            self.plan_layout.addWidget(self.plan_row(item, upcoming=highlighted.get(id(item))))
         summary = result.get("summary", {})
         if items:
             self.progress = CountProgress(reveal_scope=self, reveal_key=('today', self.date_iso()))
@@ -544,7 +536,7 @@ class TodayPage(QWidget):
         clock = plain_label((str(start) + ("\n" + str(end) if end else "")) if start else "按先后", "TimeLabel")
         time_box.addWidget(clock)
         if upcoming:
-            time_box.addWidget(plain_label('下一项','NextPlanLabel'))
+            time_box.addWidget(plain_label({'当前时段':'进行中','可自主安排':'可自主安排','下一场固定安排':'下一场'}.get(upcoming,'下一项'),'NextPlanLabel'))
         elif item.get('result'):
             time_box.addWidget(plain_label('已反馈','TimeLabel'))
         holder.addLayout(time_box)

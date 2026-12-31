@@ -37,6 +37,8 @@ class DashboardPage(QScrollArea):
         self.up_next_time = ReadingLabel('接下来', 'Quiet')
         priority.addWidget(self.up_next_time,0,0)
         priority.addWidget(self.up_next,1,0)
+        self.schedule_more = ReadingLabel('', 'Quiet')
+        priority.addWidget(self.schedule_more,2,0,1,2)
         priority.addWidget(self.due_counts,0,1)
         priority.addWidget(self.deadline,1,1)
         priority.setColumnStretch(0,1);priority.setColumnStretch(1,1)
@@ -179,14 +181,16 @@ class DashboardPage(QScrollArea):
         self.bridge.query('dashboard',loaded,lambda e:self.error.emit(e) if not self.dead and generation==self.generation else None)
 
     def render_priority(self,r):
-        from .gui_today import next_plan_item
+        from .gui_schedule import schedule, describe, summary_text
         plan=r['plan']
         date=r.get('date') or self.day
         day=QDate.fromString(date,'yyyy-MM-dd')
-        item=next_plan_item(plan.get('agenda',[]),day,QDate.currentDate(),QTime.currentTime())
-        self.up_next_time.setText('接下来' + (' · '+item['start'] if item and item.get('start') else ''))
-        if item:
-            title=item.get('display_title') or item['title']
+        groups=schedule(r,day)
+        self.up_next_time.setText(groups[0][0] if groups else '当天安排')
+        self.schedule_more.setText(summary_text(groups[1:]))
+        self.schedule_more.setVisible(len(groups)>1)
+        if groups:
+            title=describe(*groups[0])
         elif not plan.get('can_review',plan.get('has_plan')):
             title='还没有安排，可到今天页添加'
         elif plan['summary'].get('unreported'):

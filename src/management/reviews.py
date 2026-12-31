@@ -83,11 +83,11 @@ def _summary(items):
     return counts
 
 
-def _daily(core, c, day, *, plan=None, feedback=None, plan_loaded=False):
+def _daily(core, c, day, *, plan=None, feedback=None, plan_loaded=False, continuations=None):
     if not plan_loaded:
         plan = _latest_plan(core, c, day)
     from . import occurrences
-    fixed = occurrences.project(core,c,day)
+    fixed = occurrences.project(core,c,day,continuations=continuations)
     manual_plan = plan
     plan = plan or {'id':None,'version':None,'title':day+' 固定安排','data':{}}
     targets = {(day, b['target_id']) for b in plan['data'].get('blocks', []) if isinstance(b.get('target_id'), str) and b['target_id']}
@@ -141,7 +141,9 @@ def _daily(core, c, day, *, plan=None, feedback=None, plan_loaded=False):
 
 
 def query_daily(core, c, p):
-    return _daily(core, c, _date(p['date']))
+    continuations=[]
+    result=_daily(core,c,_date(p['date']),continuations=continuations)
+    return {**result,'timezone':core.store.meta(c,'settings')['timezone'],'continuations':continuations}
 
 
 def query_actual_feedback(core, c, p):

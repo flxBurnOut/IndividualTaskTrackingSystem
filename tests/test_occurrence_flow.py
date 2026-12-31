@@ -36,6 +36,30 @@ def test_fixed_only_day_is_reviewable_without_writing_tasks(core):
     for _ in range(3):daily(core)
     assert core.query('list',type='task')['total']==core.query('list',type='feedback')['total']==0
 
+def test_after_midnight_occupancy_is_visible_but_not_counted_twice(core,monkeypatch):
+    from management import gui_schedule
+    from PySide6.QtCore import QDate,QTime
+    cmd(core,'settings',{'settings':{'timezone':'Asia/Shanghai'}})
+    course_event(core,start='15:00',end='17:00',timezone='UTC')
+    before=core.query('state')
+    prior=daily(core)
+    current=daily(core,'2020-01-07')
+    assert prior['items'][0]['start']=='23:00' and prior['items'][0]['end']=='24:00'
+    assert not current['items'] and not current['can_review'] and current['summary']['total']==0
+    assert current['continuations'][0]['end']=='01:00'
+    assert current['continuations']==core.query('dashboard',date=current['date'])['continuations']
+    date=QDate(2020,1,7)
+    def clock(zone):
+        assert zone=='Asia/Shanghai'
+        return date,QTime(0,15)
+    monkeypatch.setattr(gui_schedule,'business_clock',clock)
+    groups=gui_schedule.schedule(current,date)
+    assert groups[0][0]=='当前时段' and groups[0][1][0]['continued']
+    assert not gui_schedule.agenda_groups(current['continuations'],date,date,QTime(1,0))
+    assert not gui_schedule.agenda_groups([],date,date,QTime(10,15))
+    assert core.query('state')==before and core.query('list',type='feedback')['total']==0
+
+
 def test_attendance_does_not_claim_completion_or_mastery(core):
     course_event(core)
     submit(core,daily(core),'attended')

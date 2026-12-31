@@ -60,9 +60,10 @@ def overview(core,c,p):
         owners.append({'id':entity['id'],'type':entity['type'],'label':entity['data'].get('code') or entity['title'],'total':total,'done':done,'open':total-done})
     daily=query_daily(core,c,{'date':day})
     current=warning_query(core,c,{'date':day,'group':'current','category':'all','limit':5})
-    agenda=[{k:item[k] for k in ('start','end','title','display_title','result','reported','target_archived')
+    agenda=[{k:item[k] for k in ('start','end','title','display_title','result','reported','target_archived','fixed_schedule','available')
              if k in item} for item in daily['items']]
-    return {'date':day,'date_label':f'{today.year} 年 {today.month} 月 {today.day} 日','weekday':'星期'+'一二三四五六日'[today.weekday()],
+    return {'date':day,'timezone':daily['timezone'],'continuations':daily['continuations'],
+        'date_label':f'{today.year} 年 {today.month} 月 {today.day} 日','weekday':'星期'+'一二三四五六日'[today.weekday()],
         'week_label':week_label,'periods':periods,'week_start':monday.isoformat(),'week_end':(monday+dt.timedelta(days=6)).isoformat(),'days':days,
         'tasks':{'total':totals['total'],'done':totals['done'],'open':totals['total']-totals['done']},
         'owners':owners,'owners_more':len(owner_rows)>8,'plan':{'has_plan':daily['has_plan'],'can_review':daily['can_review'],'summary':daily['summary'],'agenda':agenda},'warnings':current}

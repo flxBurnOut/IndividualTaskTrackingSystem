@@ -37,3 +37,45 @@ def test_priority_uses_the_day_plan_and_distinct_warning_counts(tmp_path):
         assert page.due_counts.text()==f"今日到期 {counts['today']} · 过期待核对 {counts['past']}"
         assert core.query('state')==before
     finally:page.close();page.deleteLater();app.processEvents()
+
+
+def test_agenda_shows_all_active_classes_without_displacing_flexible_tasks(tmp_path,monkeypatch):
+    from PySide6.QtCore import QDate,QTime
+    from management import gui_schedule
+    from test_plan_assistance import cmd
+    from management.gui_today import TodayPage,next_plan_item
+    from management.gui_plan_dialog import PlanDialog
+    from PySide6.QtWidgets import QLabel
+    app=QApplication.instance() or QApplication([])
+    core=Core(tmp_path)
+    day=core.query('task_pool')['date']
+    date=QDate.fromString(day,'yyyy-MM-dd')
+    tasks=[cmd(core,'create',{'type':'task','title':t})['entity'] for t in ('Z first','A second')]
+    cmd(core,'create_plan',{'date':day,'mode':'no_precise_time','blocks':[{'target_id':t['id'],'minutes':20} for t in tasks]})
+    for title,start,end in [('Class A','10:00','11:00'),('Class B','10:10','10:20'),('Class C','15:00','16:00')]:
+        cmd(core,'create',{'type':'event','title':title,'data':{'date':day,'start':start,'end':end}})
+    before=core.query('state')
+    result=core.query('daily_review',date=day)
+    assert next_plan_item(result['items'],date,date,QTime(10,15))['title']=='Class A'
+    monkeypatch.setattr(gui_schedule,'business_clock',lambda zone=None:(date,QTime(10,15)))
+    bridge=QueuedCoreBridge(core)
+    home=DashboardPage(bridge)
+    today=TodayPage(bridge)
+    editor=PlanDialog(bridge,date=date)
+    try:
+        home.render(core.query('dashboard',date=day))
+        today.date.setDate(date)
+        today.render_plan(result)
+        wait(app,lambda:bridge.pending==0)
+        assert home.up_next_time.text()=='当前时段' and 'Class A' in home.up_next.text() and 'Class B' in home.up_next.text()
+        assert '下一场固定安排' in home.schedule_more.text() and 'Class C' in home.schedule_more.text()
+        assert '可自主安排' in home.schedule_more.text() and 'Z first' in home.schedule_more.text()
+        assert '当前时段' in editor.agenda_note.text() and 'Class C' in editor.agenda_note.text()
+        assert any('当前时段' in label.text() for label in today.plan_box.findChildren(QLabel))
+        assert [row['title'] for row in result['items'][:2]]==['Z first','A second']
+        assert before==core.query('state')
+    finally:
+        for widget in (home,today,editor):
+            widget.close()
+            widget.deleteLater()
+        app.processEvents()

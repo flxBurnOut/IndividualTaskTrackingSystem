@@ -539,6 +539,11 @@ class MainWindow(QMainWindow):
         self.jobs_button.setVisible(self._assistants_visible or self._assistant_work_pending)
         self.refresh_assistant_activity()
         self._business_timezone = settings.get("timezone")
+        self.today_page.business_timezone = self._business_timezone
+        previous = self._calendar_day
+        self._calendar_day, self._clock_minute = clock_snapshot(self._business_timezone)
+        if self.today_page.date.date() == previous and previous != self._calendar_day:
+            self.today_page.date.setDate(self._calendar_day)
         self._saved_appearance = normalize_appearance(settings.get('appearance'))
         apply_appearance(QApplication.instance(), self._saved_appearance)
         self.review_page.set_chart_preferences(settings.get('charts', {}))
@@ -693,7 +698,7 @@ class MainWindow(QMainWindow):
 
     def open_timetable(self, day=None):
         from .gui_timetable import TimetableDialog
-        dialog = TimetableDialog(self.bridge, self, on_saved=self.saved, business_date=day)
+        dialog = TimetableDialog(self.bridge, self, on_saved=self.saved, business_date=day or self._calendar_day.toString('yyyy-MM-dd'))
         try:
             dialog.exec()
         finally:
@@ -705,7 +710,7 @@ class MainWindow(QMainWindow):
     def review_handoff(self, prompt):
         import re
         match=re.search(r'\b\d{4}-\d{2}-\d{2}\b',prompt)
-        day=match.group(0) if match else QDate.currentDate().toString('yyyy-MM-dd')
+        day=match.group(0) if match else self._calendar_day.toString('yyyy-MM-dd')
         kind='weekly_review' if self.review_page.tabs.currentIndex()==1 else 'daily_review'
         self.open_assistance(prompt=prompt, date=day, scope={'kind':kind,'date':day})
 

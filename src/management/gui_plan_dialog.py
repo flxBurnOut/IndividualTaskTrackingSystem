@@ -37,7 +37,9 @@ class PlanDialog(FormDialog):
         self._prefill_reading = False
         self._prefill_generation = 0
         self._prefill_results, self._prefill_failures = {}, {}
-        self._initial_task_date = date.toString('yyyy-MM-dd') if date else QDate.currentDate().toString('yyyy-MM-dd')
+        from .gui_schedule import business_clock
+        date = date or business_clock(getattr(parent,'_business_timezone',None))[0]
+        self._initial_task_date = date.toString('yyyy-MM-dd')
         self._prefill_timer = QTimer(self)
         self._prefill_timer.setInterval(80)
         self._prefill_timer.timeout.connect(self._prefill_tasks)
@@ -60,7 +62,7 @@ class PlanDialog(FormDialog):
         self.finished.connect(lambda *_: setattr(self, "closed", True))
         self.resize(1040, 850)
         top = ActionRow()
-        self.date = QDateEdit(date or QDate.currentDate())
+        self.date = QDateEdit(date)
         install_calendar(self.date)
         self.date.setDisplayFormat("yyyy-MM-dd dddd")
         self.mode = QComboBox()
@@ -70,6 +72,15 @@ class PlanDialog(FormDialog):
             group=QWidget();group_layout=QHBoxLayout(group);group_layout.setContentsMargins(0,0,0,0)
             group_layout.addWidget(QLabel(caption));group_layout.addWidget(field);top.addWidget(group)
         self.body_layout.addWidget(top)
+        self.agenda_note = QLabel()
+        self.agenda_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.agenda_note.setWordWrap(True)
+        self.agenda_note.hide()
+        self.body_layout.addWidget(self.agenda_note)
+        self._review = None
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self.render_agenda)
+        self._clock.start(30000)
         self.context = QLabel("正在读取当天的固定安排…")
         self.context.setTextFormat(Qt.TextFormat.PlainText)
         self.context.setObjectName("ContextCard");self.context.setWordWrap(True)
@@ -235,6 +246,8 @@ class PlanDialog(FormDialog):
         self.context_generation+=1;generation=self.context_generation
         self.context_ready=False;self.error_label.hide()
         if new_day:
+            self._review=None
+            self.agenda_note.hide()
             self.context_day=day;self.plan=None;self.plan_loading=True;self.table.setRowCount(0);self.loading_fields=True;self.source.clear();self.loading_fields=False;self.dirty=False
             self.checked_candidates.clear();self.draft_token=None;self.draft_ready=False;self.draft_blocked=False
             self.mode.blockSignals(True);self.mode.setCurrentIndex(0);self.mode.blockSignals(False)
@@ -327,9 +340,18 @@ class PlanDialog(FormDialog):
                 self.error(error)
         self.bridge.query("task_pool",loaded,failed,date=day,group=self.candidate_group.currentData(),search=self.candidate_search.text().strip(),limit=100,offset=offset)
 
+    def render_agenda(self):
+        if self.closed or not self._review:return
+        from .gui_schedule import schedule, summary_text
+        text=summary_text(schedule(self._review,self.date.date()))
+        self.agenda_note.setText('已保存的安排\n'+text)
+        self.agenda_note.setVisible(bool(text))
+
     def load_existing_plan(self,generation,day):
         def loaded(review):
             if self.closed or generation!=self.context_generation:return
+            self._review=review
+            self.render_agenda()
             snapshot=review.get("plan")
             if not snapshot:
                 self.plan_loading=False;self.plan_note.setText("尚无计划。勾选上面的任务，加入后保存即可。");self.restore_draft();self.update_save_state();return
