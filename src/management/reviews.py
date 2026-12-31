@@ -140,10 +140,27 @@ def _daily(core, c, day, *, plan=None, feedback=None, plan_loaded=False, continu
             'review_id': review['id'] if review else None, 'review_version': review['version'] if review else None}
 
 
+def task_workload(items):
+    """Plan blocks only. Attendance and time spent are independent observations."""
+    tasks=[item for item in items if not item.get('fixed_schedule')]
+    counts={'total':len(tasks),'done':0,'incomplete':0,'unreported':0,'other_reported':0,
+            'remaining_minutes':0,'unknown_minutes':0}
+    for item in tasks:
+        result=item.get('result')
+        if result in ('done','incomplete'):counts[result]+=1
+        else:counts['other_reported' if item.get('reported') else 'unreported']+=1
+        if result=='done':continue
+        minutes=item.get('planned_minutes')
+        if type(minutes) is int and minutes>0:counts['remaining_minutes']+=minutes
+        else:counts['unknown_minutes']+=1
+    return counts
+
+
 def query_daily(core, c, p):
     continuations=[]
     result=_daily(core,c,_date(p['date']),continuations=continuations)
-    return {**result,'timezone':core.store.meta(c,'settings')['timezone'],'continuations':continuations}
+    return {**result,'timezone':core.store.meta(c,'settings')['timezone'],'continuations':continuations,
+            'workload':task_workload(result['items'])}
 
 
 def query_actual_feedback(core, c, p):

@@ -264,12 +264,14 @@ def test_today_empty_state_is_manually_actionable_without_assistant(app,style):
     try:
         page.review_result={'has_plan':False,'can_review':False}
         page.render_plan(page.review_result)
-        assert page.plan_button.isHidden()
+        assert not page.plan_button.isVisible()
         buttons=page.plan_box.findChildren(QPushButton)
-        manual=next(w for w in buttons if isinstance(w,QPushButton) and w.text()=='详细安排…')
+        next(w for w in buttons if w.text()=='手动添加任务').click()
+        assert not page.quick_row.isHidden()
+        manual=page.manual_button
         manual.click();assert opened==[page.date_iso()]
-        page.set_assistants_visible(True);assert not page.plan_button.isHidden()
-        page.set_assistants_visible(False);assert page.plan_button.isHidden()
+        page.set_assistants_visible(True);assert page.plan_button.isVisible()
+        page.set_assistants_visible(False);assert not page.plan_button.isVisible()
         assert page.manual_button.isEnabled()
     finally:
         page.close();page.deleteLater();app.processEvents()

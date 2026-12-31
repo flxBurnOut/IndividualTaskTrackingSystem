@@ -114,10 +114,14 @@ def test_today_only_explains_attendance_when_fixed_schedules_are_present(app,fix
     from test_review_ui import daily
     page=TodayPage(ControlledBridge());value=daily()
     value['has_fixed_schedule']=fixed
+    if fixed:
+        value['items'].append({'fixed_schedule':True,'target_id':'class','title':'Test class','result':'attended','reported':True})
+        value['summary'].update(fixed_scheduled=1,attended=1)
     try:
         page.render_plan(value)
-        assert ('出勤不代表学习完成' in page.progress.title.text()) is fixed
-        assert ('按任务完成标准记录' in page.progress.title.text()) is not fixed
+        assert ('已参加 1 次' in page.progress.explanation.text()) is fixed
+        assert page.progress.title.text()=='任务进度'
+        assert page.progress.total==len([i for i in value['items'] if not i.get('fixed_schedule')])
     finally:page.close();page.deleteLater();app.processEvents()
 
 def test_week_and_today_show_reschedule_and_timezone_projected_clock(app,tmp_path):

@@ -38,8 +38,8 @@ def test_today_has_a_visible_route_to_habits(app,tmp_path):
     core=Core(tmp_path);bridge=QueuedCoreBridge(core);opened=[];page=TodayPage(bridge,on_habits=lambda:opened.append(True));page.show();page.refresh()
     try:
         wait(app,lambda:bridge.pending==0)
-        assert '日常习惯' in page.habits_button.text() and '自动准备待办未设置' in page.habits_button.text()
-        page.habits_button.click();assert opened==[True]
+        assert '日常习惯' in page.habits_button.text() and '自动准备待办未设置' in page.habits_button.statusTip() and page.habits_button in page.day_button.menu().actions()
+        page.habits_button.trigger();assert opened==[True]
     finally:page.close();page.deleteLater();app.processEvents()
 
 

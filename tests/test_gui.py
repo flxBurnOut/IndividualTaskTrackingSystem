@@ -252,7 +252,7 @@ def test_habits_and_assistant_remain_in_tools_menu(app, window, monkeypatch):
     actions={a.text():a for a in window.tools_menu.actions()}
     assert window.tools_button.isVisible() and {'新建','日常习惯','Codex 协助','版本与更新','使用指南','数据与备份'}<=actions.keys()
     actions['日常习惯'].trigger()
-    window.today_page.habits_button.click()
+    window.today_page.habits_button.trigger()
     window.open_settings(page='日常习惯')
     window.open_settings(page='复盘时间')
     assert calls == ['habits', 'habits', 'habits', 'reminders', 'habits']

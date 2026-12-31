@@ -43,6 +43,43 @@ def test_today_completion_is_immediate_shared_and_only_changes_completion(app,tm
     finally:dispose(app,page)
 
 
+def test_daily_workload_feedback_and_explicit_correction_without_typing(app,tmp_path):
+    core=Core(tmp_path)
+    day=core.query('task_pool')['date']
+    first=create(core,'task','Read',data={'completion_gate':'Read all'})
+    second=create(core,'task','Write')
+    cmd(core,'create_plan',{'date':day,'mode':'no_precise_time','blocks':[
+        {'target_id':first['id'],'minutes':35},{'target_id':second['id']}]})
+    bridge=QueuedCoreBridge(core)
+    page=TodayPage(bridge)
+    page.show()
+    page.set_date(day)
+    def choice(result):
+        def active():
+            return next((b for b in page.findChildren(QPushButton,'ReviewChoice')
+                         if b.isVisible() and b.isEnabled() and b.property('result')==result and 'Read' in b.accessibleName()),None)
+        wait(app,lambda:active() is not None)
+        return active()
+    try:
+        wait(app,lambda:bridge.pending==0)
+        assert not page.quick_input.isVisible()
+        assert '35 分钟' in page.progress.explanation.text() and '1 项未估时' in page.progress.explanation.text()
+        wait(app,lambda:any(w.isVisible() and 'Read' in w.accessibleName() and w.text()=='详情' for w in page.findChildren(QPushButton)))
+        button=next(w for w in page.findChildren(QPushButton) if w.isVisible() and 'Read' in w.accessibleName() and w.text()=='详情')
+        assert not any(w.isVisible() and w.text()=='Read all' for w in page.findChildren(QLabel))
+        button.click()
+        wait(app,lambda:any(w.isVisible() and w.text()=='Read all' for w in page.findChildren(QLabel)))
+        choice('done').click()
+        wait(app,lambda:bridge.pending==0)
+        assert page.progress.done==1 and '0 分钟' not in page.progress.explanation.text()
+        choice('incomplete').click()
+        wait(app,lambda:bridge.pending==0)
+        assert page.progress.done==0 and '明确未完成' in page.progress.explanation.text()
+        assert core.query('daily_review',date=day)['workload']['unreported']==1
+        assert len(bridge.commands)==2 and core.query('list',type='feedback')['total']==2
+    finally:dispose(app,page)
+
+
 def test_course_circle_moves_task_to_collapsed_history_and_can_reopen(app,tmp_path):
     core=Core(tmp_path);owner=create(core,'course','Course',data={'code':'IE2108'})
     task=create(core,'task','Lecture 3 practice',parent_id=owner['id']);bridge=QueuedCoreBridge(core);panel=TaskListPanel(bridge,owner);panel.show()

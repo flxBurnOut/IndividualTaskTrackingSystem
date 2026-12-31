@@ -887,7 +887,7 @@ def test_manual_workspace_has_no_assistant_requirement_and_preserves_active_jobs
     client = Client(shell.data_dir, autostart=False)
     shell.navigate('tasks')
     wait(app_v2, lambda: not shell.bridge.callbacks)
-    assert shell.today_page.plan_button.isHidden()
+    assert not shell.today_page.plan_button.isVisible()
     assert shell.codex_connection_panel.isHidden()
     assert shell.jobs_button.isHidden()
     shell.tasks_page.quick_input.setText('合成：先记录，再安排')

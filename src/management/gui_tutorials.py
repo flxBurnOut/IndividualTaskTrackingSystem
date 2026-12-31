@@ -49,7 +49,7 @@ def install_main_tutorials(window):
     today = window.today_page
     manager.watch('today', today, lambda: [
         TourStep(today.date, '先确认要安排的日期', '切换日期后，这里会显示那一天的计划与固定安排。可以补记过去，也可以提前安排。'),
-        TourStep(lambda: first_visible(getattr(today, 'quick_input', None), today.manual_button), '先添加一件事', '输入任务后会加入按钮上标明的日期，也可从已有任务中选择。需要调整整天顺序和时间时再打开详细安排。'),
+        TourStep(today.pick_button, '加入已有任务', '选择已记录的任务即可加入当天。需要手动录入时，在当天操作里展开输入框。'),
         TourStep(lambda: first_visible(*today.plan_box.findChildren(QPushButton, 'ReviewChoice'), today.manual_button), '在当天安排中记录实际结果', '有当天安排后，点击完成或其他反馈会立即保存，并同步到复盘；请按实际情况选择。还没有计划时，可以先“安排这一天”。'),
         TourStep(window.nav_buttons['plan'], '调整计划', '从计划查看每周课表、已有任务和详细安排。用 Ctrl+1、2、3 可切换三个主入口。'),
         TourStep(window.nav_buttons['progress'], '查看进度', '从进度进入项目与课程或打开每周回顾。'),

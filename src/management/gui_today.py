@@ -18,6 +18,18 @@ def next_plan_item(items, day, today, now):
     return groups[0][1][0] if groups else None
 
 
+def workload_text(workload,summary):
+    pieces=[]
+    if workload['remaining_minutes'] or not workload['unknown_minutes'] and workload['total']:
+        pieces.append(f"剩余预计 {workload['remaining_minutes']} 分钟")
+    if workload['unknown_minutes']:pieces.append(f"{workload['unknown_minutes']} 项未估时")
+    for name,label in [('unreported','未反馈'),('incomplete','明确未完成'),('other_reported','其他反馈')]:
+        if workload[name]:pieces.append(f"{workload[name]} 项{label}")
+    if summary.get('fixed_scheduled'):
+        pieces.append(f"固定安排 {summary['fixed_scheduled']} 项，已参加 {summary.get('attended',0)} 次，待补 {summary.get('catchup_needed',0)} 次")
+    return '  ·  '.join(pieces)
+
+
 class DayTaskPicker(QDialog):
     """Small date-specific candidate picker; includes undated open tasks."""
     def __init__(self, bridge, day, parent=None):
@@ -126,23 +138,42 @@ class TodayPage(QWidget):
         row.addWidget(following)
         today_button = make_button("回到今天", lambda: self.date.setDate(business_clock(self.business_timezone)[0]))
         row.addWidget(today_button)
-        self.timetable_button = make_button("每周课表", lambda: on_timetable(self.date_iso()) if on_timetable else None)
-        row.addWidget(self.timetable_button)
-        self.manual_button = make_button("详细安排…", lambda: self.on_manual(self.date_iso()) if self.on_manual else None)
-        row.addWidget(self.manual_button)
-        self.plan_button = make_button("请助手给建议", self.request_plan)
-        self.plan_button.hide()
-        row.addWidget(self.plan_button)
-        self._date_controls = [previous, self.date, following, today_button, self.timetable_button]
-        self._plan_controls = [self.manual_button, self.plan_button]
+        from .gui_menu import MenuButton
+        self.manual_button = make_button('调整计划',lambda:self.on_manual(self.date_iso()) if self.on_manual else None)
+        self.pick_button = make_button('加入已有任务',self.pick_task)
+        self.day_button = MenuButton('当天操作')
+        from PySide6.QtWidgets import QMenu
+        menu=QMenu(self.day_button)
+        self.day_button.setMenu(menu)
+        self.capture_action=menu.addAction('手动添加任务')
+        self.capture_action.setCheckable(True)
+        self.timetable_button=menu.addAction('每周课表',lambda:on_timetable(self.date_iso()) if on_timetable else None)
+        self.plan_button=menu.addAction('请助手给建议',self.request_plan)
+        self.plan_button.setVisible(False)
+        self.habits_button=menu.addAction('日常习惯',lambda:on_habits() if on_habits else None)
+        self._date_controls=[previous,self.date,following,today_button]
+        self._plan_controls=[self.manual_button,self.pick_button,self.day_button]
+        for widget in self._plan_controls:row.addWidget(widget)
         outer.addWidget(self.compact_controls)
-        quick_row = ActionRow(); self.quick_input = QLineEdit(); self.quick_input.setMinimumWidth(220)
-        self.quick_input.setPlaceholderText('这一天要做什么？'); self.quick_input.returnPressed.connect(self.save_quick)
-        self.quick_button = make_button('', self.save_quick, True)
-        self.pick_button = make_button('从已有任务选择…', self.pick_task)
-        quick_row.addWidget(self.quick_input); quick_row.addWidget(self.quick_button); quick_row.addWidget(self.pick_button)
-        outer.addWidget(quick_row)
-        self.quick_note = self._reading_label('在这里添加任务会同时加入所选日期的安排。', 'Quiet'); outer.addWidget(self.quick_note)
+        self.expanded=set()
+        self.quick_row=ActionRow()
+        self.quick_input=QLineEdit()
+        self.quick_input.setMinimumWidth(220)
+        self.quick_input.setPlaceholderText('任务名称')
+        self.quick_input.returnPressed.connect(self.save_quick)
+        self.quick_button=make_button('',self.save_quick,True)
+        self.quick_row.addWidget(self.quick_input)
+        self.quick_row.addWidget(self.quick_button)
+        self.quick_row.hide()
+        outer.addWidget(self.quick_row)
+        self.quick_note=self._reading_label('','Quiet')
+        self.quick_note.hide()
+        outer.addWidget(self.quick_note)
+        self.capture_action.toggled.connect(self.show_capture)
+        self.risk_strip=make_button('',self.focus_warnings)
+        self.risk_strip.setObjectName('QuietButton')
+        self.risk_strip.hide()
+        outer.addWidget(self.risk_strip,alignment=Qt.AlignmentFlag.AlignLeft)
         quick_actions = ActionRow(); self.quick_actions = quick_actions; outer.addWidget(quick_actions)
         self.quick_retry = make_button('重试加入', self.retry_join); self.quick_retry.hide(); quick_actions.addWidget(self.quick_retry)
         self.quick_open = make_button('查看已记录任务', lambda: self.on_task(self.join_target['task']['id']) if self.on_task and self.join_target else None)
@@ -151,9 +182,6 @@ class TodayPage(QWidget):
         quick_actions.hide()
         self.review_note = self._reading_label('', 'Quiet'); self.review_note.hide(); outer.addWidget(self.review_note)
         self.review_retry = make_button('核对上次保存', self.retry_review); self.review_retry.hide(); outer.addWidget(self.review_retry, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.habits_button=make_button('日常习惯 · 查看提醒、自动待办与安排偏好',lambda:on_habits() if on_habits else None)
-        self.habits_button.setObjectName('HabitsSummary')
-        self.habits_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -188,7 +216,7 @@ class TodayPage(QWidget):
         side.setContentsMargins(0,0,0,0)
         side.setSpacing(12)
         side.addWidget(self.attention_box)
-        side.addWidget(self.habits_button)
+
         self.columns = QGridLayout()
         self.columns.setHorizontalSpacing(14)
         self.columns.setVerticalSpacing(14)
@@ -216,6 +244,21 @@ class TodayPage(QWidget):
         self.render_attention()
         self._reflow_columns()
 
+    def show_capture(self, visible):
+        self.quick_row.setVisible(visible)
+        if visible:self.quick_input.setFocus()
+        elif not self.join_target and not self.quick_uncertain:self.quick_note.hide()
+
+    def focus_warnings(self):
+        self.scroll.ensureWidgetVisible(self.warning_category)
+        self.warning_category.setFocus()
+
+    def update_risk(self):
+        counts=(self.warning_result or {}).get('category_counts') or {}
+        today,late=counts.get('today',0),counts.get('past',0)
+        self.risk_strip.setText(f'当天到期 {today}  ·  过期待核对 {late}  ›')
+        self.risk_strip.setVisible(not self._wide_columns and bool(today or late))
+
     def pending_writes(self):
         return any((self.quick_pending, self.quick_uncertain, self.join_pending, self.join_uncertain, self.review_saving, self.review_uncertain))
 
@@ -231,6 +274,7 @@ class TodayPage(QWidget):
         wide = self.width() >= max(1000, self.fontMetrics().height() * 54)
         if wide == self._wide_columns: return
         self._wide_columns = wide
+        self.update_risk()
         self.columns.removeWidget(self.action_column)
         self.columns.removeWidget(self.reminder_column)
         self.columns.addWidget(self.action_column, 0, 0, alignment=Qt.AlignmentFlag.AlignTop)
@@ -283,6 +327,7 @@ class TodayPage(QWidget):
         generation = self.generation
         day = self.date_iso()
         if self.warning_date != day:
+            self.expanded.clear()
             self.warning_date, self.warning_offset = day, 0
             self.tasks_offset = 0
             self.past_warning_offset = 0; self.past_warnings = None; self.past_expanded = self.warning_category.currentData() == 'past'
@@ -301,7 +346,7 @@ class TodayPage(QWidget):
             needs_review = not result.get("can_review", self.has_plan) or (result.get("summary") or {}).get("pending_review", (result.get("summary") or {}).get("unreported", 0)) > 0
             self.business_timezone = result.get('timezone',self.business_timezone)
             self.review_attention.emit(needs_review and self.date.date() <= business_clock(self.business_timezone)[0])
-            self.manual_button.setText("详细安排…")
+            self.manual_button.setText('调整计划' if self.has_plan else '安排这天')
             self.plan_button.setText("请助手调整" if self.has_plan else "请助手给建议")
             self.plan_button.setVisible(self.assistants_visible)
             self.render_plan(result)
@@ -327,7 +372,7 @@ class TodayPage(QWidget):
             self.render_tasks(result)
         def habits_loaded(result):
             if not self.dead and generation==self.generation:
-                self.habits_button.setText('日常习惯 · '+result['summary_text'].replace(' · ',chr(10)))
+                self.habits_button.setStatusTip(result['summary_text'])
                 self.habits_button.setToolTip(result.get('gap') or '查看实际作用、启用状态和下次触发时间。')
         self.bridge.query('habits_overview',habits_loaded,failed,compact=True)
         self.bridge.query("daily_tasks", tasks_loaded, failed, date=day, limit=10, offset=self.tasks_offset)
@@ -354,6 +399,8 @@ class TodayPage(QWidget):
         return write_result_unknown(error, previously_uncertain)
 
     def _capture_controls(self):
+        self.quick_note.show()
+        self.capture_action.setEnabled(not self.quick_pending and not self.quick_uncertain)
         self.quick_input.setReadOnly(self.quick_pending or self.quick_uncertain)
         self.quick_button.setEnabled(not self.quick_pending and not self.join_target)
         self.pick_button.setEnabled(not self.quick_pending and not self.quick_uncertain and not self.join_target)
@@ -364,7 +411,7 @@ class TodayPage(QWidget):
         if self.dead or self.quick_pending or self.join_target: return
         if not self.quick_uncertain:
             title = self.quick_input.text().strip()
-            if not title: self.quick_note.setText('先写下这一天要做的事。'); return
+            if not title: self.quick_note.show(); self.quick_note.setText('先写下这一天要做的事。'); return
             self.quick_day = self.date_iso()
             self.quick_submission = self._submission('create', {'type': 'task', 'title': title, 'data': {}})
         submission, day = self.quick_submission, self.quick_day
@@ -442,6 +489,7 @@ class TodayPage(QWidget):
             self.pending_targets.discard((day, submission['payload']['target_id']))
             self.join_target = self.join_submission = None
             self.quick_retry.hide(); self.quick_keep.hide(); self.quick_open.hide()
+            if not self.quick_input.text().strip():self.capture_action.setChecked(False)
             self.quick_note.setText(('已在 ' if (receipt.get('result') or {}).get('reused') else '已加入 ') + day + ' 的安排。')
             self._capture_controls(); self.refresh()
             if self.on_changed: self.on_changed(receipt)
@@ -481,48 +529,32 @@ class TodayPage(QWidget):
         groups = schedule(result,self.date.date())
         if groups and (len(groups)>1 or groups[0][0]!='可自主安排'):
             self.plan_layout.addWidget(self._reading_label(summary_text(groups),'Body'))
-        if not result.get("can_review", result.get("has_plan")):
-            # Keep wrapped labels at the width used by the parent layout's
-            # height-for-width calculation. AlignLeft on the *layout item*
-            # shrinks the widget after height calculation and clips new lines;
-            # the label's text is already left-aligned independently.
-            self.plan_layout.addWidget(self._reading_label("这一天还没有安排任务", "CardTitle"))
-            self.plan_layout.addWidget(self._reading_label("可以在上方添加一件事，也可以从已有任务中选择。\n无需填写钟点；需要排序或排时，再打开详细安排。", "Body"))
-            self.plan_layout.addSpacing(5)
-            manual = make_button("详细安排…", lambda:self.on_manual(self.date_iso()) if self.on_manual else None)
-            actions = [manual]
-            if self.assistants_visible: actions.append(make_button('请助手给建议', self.request_plan))
-            self._compact_actions(self.plan_layout, actions)
+        if empty:
+            self.plan_layout.addWidget(self._reading_label("这一天还没有安排任务","CardTitle"))
+            self.plan_layout.addWidget(self._reading_label("从已有任务中选择，或打开计划调整时间与顺序。","Quiet"))
+            actions=[make_button('手动添加任务',lambda:self.capture_action.setChecked(True))]
+            if self.assistants_visible:actions.append(make_button('请助手给建议',self.request_plan))
+            self._compact_actions(self.plan_layout,actions)
             return
-        plan = result.get("plan") or {}
-        header = QHBoxLayout()
-        title = plan.get("title") or "当天固定安排"
-        if title == self.date_iso() + " 的计划":
-            title = '今天的安排' if self.date.date()==business_clock(self.business_timezone)[0] else '当天安排'
-        heading = self._reading_label(title, "SectionHeading")
-        header.addWidget(heading, 1)
-        mode = {"standard": "常规", "low_state": "低精力", "no_precise_time": "按先后", "rest": "休息"}.get(plan.get("mode"), "")
-        if mode:
-            header.addWidget(plain_label(mode, "StatusPill"))
-        self.plan_layout.addLayout(header)
-        items = result.get("items", [])
+        plan=result.get('plan') or {}
+        items=result.get('items',[])
         if not items:
-            self.plan_layout.addWidget(plain_label("今天以休息为主。" if plan.get("mode") == "rest" else "这份计划没有安排任务条目。", "Body"))
+            self.plan_layout.addWidget(self._reading_label('这一天以休息为主' if plan.get('mode')=='rest' else '这份计划还没有任务','SectionHeading'))
+            return
+        from .reviews import task_workload
+        workload=result.get('workload') or task_workload(items)
+        self.progress=CountProgress(reveal_scope=self,reveal_key=('today', self.date_iso()))
+        self.progress.layout().setContentsMargins(12,6,12,8)
+        self.progress.title.setText('任务进度')
+        self.progress.set_counts(workload)
+        summary=result.get('summary',{})
+        self.progress.explanation.setText(workload_text(workload,summary))
+        self.plan_layout.addWidget(self.progress)
+        if plan.get('title') and plan['title']!=self.date_iso()+' 的计划':
+            self.plan_layout.addWidget(self._reading_label(plan['title'],'Quiet'))
         highlighted = {id(item):label for label,rows in groups for item in (rows if label=='当前时段' else rows[:1])}
         for item in items:
             self.plan_layout.addWidget(self.plan_row(item, upcoming=highlighted.get(id(item))))
-        summary = result.get("summary", {})
-        if items:
-            self.progress = CountProgress(reveal_scope=self, reveal_key=('today', self.date_iso()))
-            has_fixed = (summary.get('fixed_scheduled') or result.get('has_fixed_schedule')
-                         or any(item.get('fixed_schedule') for item in items))
-            self.progress.title.setText("执行反馈 · 出勤不代表学习完成" if has_fixed
-                                        else "执行反馈 · 按任务完成标准记录")
-            self.progress.set_counts(summary)
-            self.plan_layout.addSpacing(7)
-            self.plan_layout.addWidget(self.progress)
-        self.plan_layout.addWidget(self._reading_label("直接标记即保存；每日复盘会同步显示同一份记录。", "Quiet"))
-        self._compact_actions(self.plan_layout, [make_button("前往复盘", lambda: self.on_review(self.date_iso()) if self.on_review else None)])
 
     def plan_row(self, item, *, upcoming=False):
         row = QFrame()
@@ -530,37 +562,32 @@ class TodayPage(QWidget):
         holder = QHBoxLayout(row)
         holder.setContentsMargins(10, 8, 8, 8)
         holder.setSpacing(14)
-        start, end = item.get("start"), item.get("end")
-        time_box = QVBoxLayout()
-        time_box.setAlignment(Qt.AlignmentFlag.AlignTop)
-        clock = plain_label((str(start) + ("\n" + str(end) if end else "")) if start else "按先后", "TimeLabel")
-        time_box.addWidget(clock)
-        if upcoming:
-            time_box.addWidget(plain_label({'当前时段':'进行中','可自主安排':'可自主安排','下一场固定安排':'下一场'}.get(upcoming,'下一项'),'NextPlanLabel'))
-        elif item.get('result'):
-            time_box.addWidget(plain_label('已反馈','TimeLabel'))
-        holder.addLayout(time_box)
-        layout = QVBoxLayout()
-        layout.setSpacing(4)
-        holder.addLayout(layout, 1)
-        title = self._reading_label(item.get("display_title") or item.get("title", "计划事项"), 'SectionHeading')
+        start,end=item.get('start'),item.get('end')
+        fixed=item.get('fixed_schedule')
+        key=item.get('item_id') or item['target_id']
+        layout=QVBoxLayout()
+        layout.setSpacing(3)
+        holder.addLayout(layout,1)
+        title=self._reading_label(item.get('display_title') or item.get('title','计划事项'),'SectionHeading')
         layout.addWidget(title)
-        details = [item["owner_label"]] if item.get("owner_label") else []
-        if item.get("target_archived"):
-            details.append("已删除 · 保留原计划记录")
-        if item.get("fixed_schedule") and not item.get("can_review") and not item.get("target_archived"): details.append("尚未开始，到时可记录实际情况")
-        if item.get("catchup_task_id"):
-            details.append("补课已完成" if (item.get("catchup_progress") or {}).get("completion_confirmed") else "已关联补课事项")
-        if item.get("location"): details.append(item["location"])
-        if item.get("completion_gate"):
-            details.append(str(item["completion_gate"]))
-        if item.get("planned_minutes") is not None:
-            details.append(f"预计 {item['planned_minutes']} 分钟")
-        if details:
-            layout.addWidget(self._reading_label(" · ".join(details), "Quiet"))
+        meta=[]
+        if start:meta.append(start+('–'+end if end else ''))
+        elif fixed:meta.append('时段待确认')
+        if upcoming:meta.append(upcoming)
+        if item.get('location'):meta.append(str(item['location']))
+        if not fixed:
+            minutes=item.get('planned_minutes')
+            meta.append(f'{minutes} 分钟' if minutes is not None else '未估时')
+        if item.get('target_archived'):meta.append('已归档')
+        elif fixed and not item.get('can_review'):meta.append('尚未开始')
+        elif not item.get('reported') and not item.get('result'):meta.append('未反馈')
+        elif item.get('reported') and not item.get('result'):meta.append('已有其他反馈')
+        if item.get('catchup_task_id'):
+            meta.append('补课已完成' if (item.get('catchup_progress') or {}).get('completion_confirmed') else '已关联补课')
+        layout.addWidget(self._reading_label('  ·  '.join(meta),'Quiet'))
         result = item.get("result")
         choices = ActionRow()
-        if self.on_task: choices.addWidget(make_button('打开任务', lambda: self.on_task(item['target_id'])))
+
         for value, caption in item.get("choices", (("done", "已完成" if result == "done" else "完成"), ("incomplete", "未完成"))):
             choice = make_button(caption, lambda _, i=item, v=value: self.complete_plan_item(i, v))
             choice.setCheckable(True); choice.setChecked(result == value); choice.setObjectName("ReviewChoice")
@@ -568,7 +595,29 @@ class TodayPage(QWidget):
             choice.setEnabled(not self.review_saving and not self.review_uncertain and not item.get("target_archived") and item.get("can_review", True) and result != value)
             choice.setAccessibleName((item.get("owner_label", "") + " " + item.get("title", "事项") + "：" + caption).strip())
             choices.addWidget(choice)
+        details=QWidget()
+        info=QVBoxLayout(details)
+        info.setContentsMargins(0,4,0,2)
+        if item.get('owner_label'):info.addWidget(self._reading_label(item['owner_label'],'Quiet'))
+        if item.get('completion_gate'):info.addWidget(self._reading_label(str(item['completion_gate']),'Body'))
+        if self.on_task:
+            self._compact_actions(info,[make_button('打开事项',lambda:self.on_task(item['target_id']))])
+        if info.count():
+            toggle=make_button('详情')
+            toggle.setObjectName('QuietButton')
+            toggle.setCheckable(True)
+            toggle.setAccessibleName('展开或收起 '+title.text()+' 的详情')
+            def reveal(visible):
+                if visible:self.expanded.add(key)
+                else:self.expanded.discard(key)
+                details.setVisible(visible)
+                toggle.setText('收起' if visible else '详情')
+            toggle.toggled.connect(reveal)
+            toggle.setChecked(key in self.expanded)
+            choices.addWidget(toggle)
         layout.addWidget(choices)
+        layout.addWidget(details)
+        details.setVisible(key in self.expanded)
         return row
 
     def complete_plan_item(self, item, result):
@@ -608,7 +657,7 @@ class TodayPage(QWidget):
         self._rendered_events = events
         clear_layout(self.events_layout)
         integrated=bool(self.review_result and self.review_result.get('has_fixed_schedule'))
-        self.events_box.setVisible(not integrated)
+        self.events_box.setVisible(not integrated and bool(events))
         if integrated:return
         self.events_layout.addWidget(plain_label("固定安排", "SectionHeading"))
         if not events:
@@ -634,10 +683,11 @@ class TodayPage(QWidget):
     def render_tasks(self, result):
         self._rendered_tasks = result
         clear_layout(self.tasks_layout)
-        self.tasks_layout.addWidget(plain_label("当天候选待办", "SectionHeading"))
-        self.tasks_layout.addWidget(plain_label("这里只列已安排到这天、到期或逾期的未完成任务。是否今天处理由你决定；加入日计划后，才进入当天复盘。", "Quiet"))
+        self.tasks_box.setVisible(bool(result.get('items') or self.tasks_offset))
+        self.tasks_layout.addWidget(plain_label("尚未排入当天", "SectionHeading"))
+
         if not result.get("items"):
-            self.tasks_layout.addWidget(self._reading_label("没有尚未排入当天安排的日期相关任务。上方“从已有任务选择…”也包含未填写日期的任务。", "Quiet"))
+            return
         day = result.get("date") or self.date_iso()
         snapshot = result.get("plan")
         group_label = None
@@ -713,6 +763,7 @@ class TodayPage(QWidget):
         reminders = (self.today_result or {}).get("notifications", [])
         unknowns = (self.today_result or {}).get("unknowns", [])
         self.attention_box.show()
+        self.update_risk()
         category_counts = result.get('category_counts')
         self.attention_layout.addWidget(self._reading_label('当前警戒 · 需要留意', 'CurrentWarningTitle'))
         if category_counts is not None:

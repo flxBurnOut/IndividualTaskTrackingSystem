@@ -171,8 +171,8 @@ def test_fixed_only_day_keeps_generate_plan_entry_visible():
     page=TodayPage(Bridge())
     try:
         page.refresh()
-        assert not page.manual_button.isHidden() and page.manual_button.text()=='详细安排…'
-        assert page.plan_button.isHidden()
+        assert not page.manual_button.isHidden() and page.manual_button.text()=='安排这天'
+        assert not page.plan_button.isVisible()
     finally:
         page.close();page.deleteLater();app.processEvents()
 
