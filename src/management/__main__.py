@@ -9,7 +9,7 @@ from .branding import APP_NAME
 
 
 def main():
-    parser = argparse.ArgumentParser(description=APP_NAME + ' · 原生界面与 Codex 共用同一业务服务')
+    parser = argparse.ArgumentParser(description=APP_NAME + ' · 原生界面与 Codex 共用同一业务服务', allow_abbrev=False)
     parser.add_argument('--data-dir', type=Path)
     parser.add_argument('--storage-maintenance', nargs=argparse.REMAINDER, help='资料备份、核验和恢复演练')
     parser.add_argument('--upgrade-snapshot', choices=['create', 'skip'], help='本次更新前创建或跳过纯数据库快照')

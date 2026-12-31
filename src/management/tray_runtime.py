@@ -27,7 +27,8 @@ def gui_args(data_dir, *, tray=False, show_update=False):
             raise FileNotFoundError('找不到当前版本的管理软件窗口程序。')
         args = [str(executable)]
     else:
-        args = [sys.executable, '-m', 'management']
+        from .portable_install import source_args
+        args = source_args(sys.executable)
     args += ['--data-dir', str(Path(data_dir).resolve())]
     if tray:
         args.append('--tray')

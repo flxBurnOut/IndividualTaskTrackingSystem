@@ -9,13 +9,32 @@ SOURCE = re.compile(r'local-runtime/PersonalManagement-\d+(?:\.\d+){2}/src/manag
 POINTER = 'active-runtime.txt'
 
 
+def legacy_source(entry):
+    return Path(entry).parents[2].name == 'PersonalManagement-1.9.0'
+
+
+def source_args(executable, entry=None):
+    entry = Path(entry) if entry else Path(__file__).with_name('__main__.py')
+    if entry.parents[2].parent.name!='local-runtime' or legacy_source(entry):
+        return [str(executable), '-m', 'management']
+    return [str(executable), '-I', '-B', '-X', 'utf8', str(entry.with_name('pinned_runtime.py'))]
+
+
 def _check_entry(root, path):
     """The pointer may name a portable app or the pinned module, never a command."""
     root = Path(root).resolve()
     entry = Path(path).resolve()
     relative = entry.relative_to(root / 'release').as_posix()
     if SOURCE.fullmatch(relative):
-        scripts = root / '.venv' / 'Scripts'
+        if legacy_source(entry):
+            scripts = root / '.venv' / 'Scripts'
+        else:
+            from .pinned_runtime import verify
+            try:
+                verify(entry.parents[2])
+            except (OSError,ValueError,KeyError,AttributeError,TypeError) as error:
+                raise ValueError('独立源码环境不完整，请修复所选版本。') from error
+            scripts = entry.parents[2]/'runtime'
         required = [scripts / 'python.exe', scripts / 'pythonw.exe']
         required += [entry.parent / name for name in ('__init__.py', 'service.py', 'gui.py', 'mcp_server.py', 'assets/app-icon.ico')]
     elif RELATIVE.fullmatch(relative):

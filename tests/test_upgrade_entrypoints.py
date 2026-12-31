@@ -1,8 +1,11 @@
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 
 from management import __version__
 from management import installation_state as selection
@@ -113,6 +116,94 @@ def test_pinned_source_launch_repair_and_mcp_share_the_same_directory(tmp_path):
         selected(root)
     with pytest.raises(ValueError):
         activate(root, project / 'src/management/__main__.py')
+
+
+def test_locked_source(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    import time
+    import tomllib
+    if os.name!='nt':
+        pytest.skip('Windows source distribution')
+    from management.branding import APP_USER_MODEL_ID
+    from management.client import Client
+    from management.codex_workspace import mcp_config
+    from management.core import Core
+    from management.portable_install import activate, selected, source_args
+    from management.shortcuts import write_shortcut
+    project=Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(project/'packaging'))
+    import build_source
+    root=tmp_path/'独立 环境'
+    data=root/'data'
+    epoch=Core(data).query('state')['epoch']
+    (root/'tools').mkdir()
+    for name in ('启动个人事务管理.vbs','tools/refresh_shortcuts.vbs'):
+        shutil.copyfile(project/name,root/name)
+    entry=build_source.stage(root)
+    with pytest.raises(ValueError,match='已存在'):
+        build_source.stage(root)
+    activate(root,entry)
+    runtime=entry.parents[2]/'runtime'
+    # Keep Shell COM calls off the Qt event-loop thread used by subsequent dialog tests.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        for location in ('Desktop','Start Menu','TaskBar'):
+            shortcut=worker.submit(write_shortcut,root/location/'个人事务管理.lnk',entry,data).result()
+            assert shortcut['app_id']==APP_USER_MODEL_ID and Path(shortcut['icon'][0])==entry.parent/'assets/app-icon.ico'
+            assert shortcut['arguments'].strip('"')==str(root/'启动个人事务管理.vbs')
+    preview=subprocess.run(['cscript.exe','//nologo','//U',str(root/'tools/refresh_shortcuts.vbs'),
+        '/preview','/launch'],capture_output=True,timeout=10,creationflags=subprocess.CREATE_NO_WINDOW)
+    assert preview.returncode==0 and str(runtime/'pythonw.exe') in preview.stdout.decode('utf-16-le')
+    assert '.venv' not in preview.stdout.decode('utf-16-le')
+    spec=tomllib.loads(mcp_config(data,entry))['mcp_servers']['personal_management']
+    assert Path(spec['command'])==runtime/'python.exe' and 'env' not in spec
+    shadow=root/'.venv/Lib/site-packages'
+    shadow.mkdir(parents=True)
+    (shadow/'management.py').write_text('raise RuntimeError("unexpected development path")')
+    env=dict(os.environ,PYTHONHOME=str(root/'missing-cache'),PYTHONPATH=str(shadow),
+             VIRTUAL_ENV=str(root/'.venv'),QT_QPA_PLATFORM='offscreen',PERSONAL_MANAGEMENT_NO_TRAY='1')
+    options=dict(cwd=root,env=env,creationflags=subprocess.CREATE_NO_WINDOW)
+    launch=source_args(runtime/'python.exe',entry)
+    def run(*args,space=data,expected=0):
+        proc=subprocess.run([*launch,*args,'--data-dir',str(space)],**options,timeout=60,capture_output=True)
+        assert proc.returncode==expected, (proc.stdout+proc.stderr).decode('utf-8','replace')
+        return proc
+    run('--diagnose',space=root/'empty',expected=2)
+    assert not (root/'empty').exists()
+    try:
+        report=json.loads(run('--check-mcp','codex').stdout)
+        assert report['business_read'] and report['service_contract']['app_version']==__version__
+        assert report['service_contract']['channel']=='stable'
+        client=Client(data,autostart=False)
+        assert client.epoch==epoch
+        import psutil
+        assert Path(psutil.Process(client.runtime['pid']).exe()).parent==runtime
+        gui=tmp_path/'window.json'
+        run('--verify-ui',str(gui))
+        state=json.loads(gui.read_text('utf-8'))
+        assert state['visible'] and state['has_window_icon'] and state['epoch']==epoch
+        with subprocess.Popen([*launch,'--tray','--data-dir',str(data)],**options) as tray:
+            try:
+                for _ in range(150):
+                    if tray.poll() is not None or ((data/'tray-status.json').is_file()
+                            and '后台运行中' in (data/'tray-status.json').read_text('utf-8')):
+                        break
+                    time.sleep(.1)
+                observation=json.loads((data/'tray-status.json').read_text('utf-8'))
+                assert observation['version']==__version__ and observation['pid']==tray.pid
+                assert Path(observation['data_dir'])==data and '后台运行中' in observation['status']
+            finally:
+                if tray.poll() is None:
+                    tray.terminate()
+    finally:
+        if (data/'runtime.json').is_file():
+            Client(data,autostart=False).stop_service()
+    (runtime/'Lib/site-packages/mcp/__init__.py').write_bytes(b'changed')
+    with pytest.raises(ValueError,match='修复'):
+        selected(root)
+    assert '修复' in run('--diagnose',expected=2).stderr.decode('utf-8')
 
 
 def test_registered_installer_selection_only_applies_to_its_executable(tmp_path, monkeypatch):

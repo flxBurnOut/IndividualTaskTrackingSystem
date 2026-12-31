@@ -167,7 +167,8 @@ def _service_args(root, bootstrap=False, resume_token=None):
             executable = sibling
     args = [str(executable)]
     if not getattr(sys, 'frozen', False):
-        args += ['-m', 'management']
+        from .portable_install import source_args
+        args = source_args(executable)
     args += ['--bootstrap-service' if bootstrap else '--service', '--data-dir', str(root)]
     if resume_token is not None:
         args += ['--resume-update', resume_token]

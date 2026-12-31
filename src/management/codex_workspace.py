@@ -76,13 +76,16 @@ def mcp_config(data_dir, installed_executable=None) -> str:
     executable = Path(installed_executable or sys.executable).resolve()
     frozen = installed_executable is not None or bool(getattr(sys, "frozen", False))
     source = Path(__file__).resolve().parents[1]
+    entry = None
     if installed_executable is not None and executable.suffix == '.py':
-        from .portable_install import project_for, selected
+        from .portable_install import legacy_source, project_for, selected
         project = project_for(executable, data_dir)
         if not project or selected(project) != executable:
             raise WorkspaceError("请使用与原数据目录匹配的已启用源码。")
         source = executable.parents[1]
-        executable = project / '.venv' / 'Scripts' / 'python.exe'
+        entry = executable
+        executable = (project / '.venv' / 'Scripts' / 'python.exe' if legacy_source(entry)
+                      else entry.parents[2]/'runtime/python.exe')
         frozen = False
     if frozen:
         executable = executable.with_name("PersonalManagementService.exe")
@@ -94,7 +97,8 @@ def mcp_config(data_dir, installed_executable=None) -> str:
             executable = executable.with_name("python.exe")
         if not executable.is_file():
             raise WorkspaceError("未找到当前 Python 运行程序，无法配置 Codex 业务连接。")
-        args = ["-m", "management", "--mcp", "--data-dir", str(Path(data_dir).resolve())]
+        from .portable_install import source_args
+        args = source_args(executable,entry)[1:] + ["--mcp","--data-dir",str(Path(data_dir).resolve())]
     lines = [
         "[mcp_servers.personal_management]",
         "command = " + _json(str(executable)),
@@ -103,7 +107,7 @@ def mcp_config(data_dir, installed_executable=None) -> str:
         "startup_timeout_sec = 30",
         "tool_timeout_sec = 300",
     ]
-    if not frozen:
+    if not frozen and '-I' not in args:
         lines.extend([
             "", "[mcp_servers.personal_management.env]",
             "PYTHONPATH = " + _json(str(source)),

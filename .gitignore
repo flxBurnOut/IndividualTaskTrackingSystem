@@ -53,6 +53,8 @@
 # Required build inputs and reusable package verification.
 /packaging/*
 !/packaging/build.py
+!/packaging/build_source.py
+!/packaging/source-runtime.txt
 !/packaging/build_provenance.py
 !/tools/
 /tools/*
