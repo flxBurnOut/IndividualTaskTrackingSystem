@@ -120,6 +120,8 @@ def _daily(core, c, day, *, plan=None, feedback=None, plan_loaded=False, continu
                 'target_archived': bool(target and target.get('archived')),
                 'can_review': bool(target and not target.get('archived'))}
         item['target_type']=target['type'] if target else None
+        if target and target['type']=='task':
+            item.update({k:target['data'][k] for k in ('due_date','due_time') if target['data'].get(k)})
         if target:item.update(presenter.fields(target))
         else:item.update(owner_id=None,owner_label='原归属待核对',display_title=item['title'])
         for field in ('start', 'end'):

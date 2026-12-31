@@ -191,6 +191,9 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
         return c.execute("SELECT max(coalesce((SELECT max(seq) FROM changes),0),coalesce((SELECT max(seq) FROM archived_changes),0))").fetchone()[0]
 
     def _query(self, c, name, p):
+        if name=='change_review':
+            from .change_review import preview
+            return preview(self,c,p['id'])
         if name in {'plan_day','preview_plan_adjustment'}:
             from .plan_adjustment import board, adjust
             return board(self,c,p) if name=='plan_day' else adjust(self,c,p)
@@ -370,7 +373,10 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
             return self.review(c, p["start"], p["end"])
         if name == 'assistant_activity':
             counts = {row['status']: row['total'] for row in c.execute("SELECT status,count(*) AS total FROM jobs WHERE status IN ('queued','running','awaiting_review') GROUP BY status")}
-            return {'active': counts.get('queued', 0) + counts.get('running', 0), 'awaiting_review': counts.get('awaiting_review', 0)}
+            from .change_review import cards
+            return {'active': counts.get('queued', 0) + counts.get('running', 0),
+                    'awaiting_review': counts.get('awaiting_review', 0),
+                    'changes':cards(self,c) if counts.get('awaiting_review') else []}
         if name == "jobs":
             limit = max(1, min(100, int(p.get('limit', 30))))
             offset = max(0, int(p.get('offset', 0)))
@@ -393,6 +399,12 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
             value = dict(row)
             for key in ['input', 'result', 'error']:
                 value[key] = json.loads(value[key]) if value[key] else None
+            if value['status']=='awaiting_review' and (value['result'] or {}).get('actions'):
+                from .change_review import preview
+                try:
+                    value['has_change_review']=preview(self,c,value['id'])['complete']
+                except BusinessError:
+                    value['has_change_review']=False
             return {'job': value}
         if name == "settings":
             return {"settings": self.store.meta(c, "settings"), "modules": self._query(c, "capabilities", {})["modules"]}

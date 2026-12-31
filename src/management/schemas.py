@@ -33,7 +33,7 @@ TYPES = {t["id"]: t for t in [
     typ("project", "项目", "projects", OWNERS, [DUE, field("purpose", "目标", "multiline"), field("acceptance", "验收条件", "multiline"), NOTE]),
     typ("course", "课程", "projects", [None, "domain"], [field("code", "课程代码"), field("teaching_week", "教学周", "integer"), NOTE]),
     typ("activity", "活动", "projects", [None, "domain"], [DUE, NOTE]),
-    typ("task", "任务", "planning", [*OWNERS, "task"], [DUE, field("estimated_minutes", "预计分钟", "integer"), field("completion_gate", "完成条件", "multiline"), field("priority", "优先级", "choice", options=["normal", "high", "low"]), NOTE]),
+    typ("task", "任务", "planning", [*OWNERS, "task"], [DUE, field("due_time", "截止时间", "time"), field("estimated_minutes", "预计分钟", "integer"), field("completion_gate", "完成条件", "multiline"), field("priority", "优先级", "choice", options=["normal", "high", "low"]), NOTE]),
     typ("checklist", "清单项", "planning", ["task"], [field("completion_gate", "完成条件", "multiline")]),
     typ("milestone", "里程碑", "projects", ["project", "course", "activity"], [DUE, field("acceptance", "验收条件", "multiline"), NOTE]),
     typ("goal", "目标", "projects", [None, "domain"], [DUE, field("success_criteria", "成功标准", "multiline"), NOTE]),

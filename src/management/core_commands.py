@@ -666,6 +666,9 @@ class CommandOperations:
             finish(c, job["id"])
             self.store.change(c, rid, "cancel_job")
             return {"id": p["id"], "status": "cancelled"}
+        if name=='review_change':
+            from .change_review import decide
+            return decide(self,c,p,rid)
         if name == "apply_proposal":
             job = self._job(c, p["id"])
             from .conversations import validate_current_proposal,mark_applied

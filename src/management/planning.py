@@ -266,7 +266,8 @@ def warning_scan(core, c, day):
         if entity['type'] != 'event':
             due = _date(due_text)
             if any(today >= _threshold(due, rule) for rule in matching):
-                risks.append({**base, 'reason': ('已过日期，结果待核对：' if today > due else '临近日期：') + due.isoformat(),
+                clock=data.get('due_time') if entity['type']=='task' else None
+                risks.append({**base, 'reason': ('已过日期，结果待核对：' if today > due else '临近日期：') + due.isoformat()+(' '+clock if isinstance(clock,str) and clock else ''),
                               'severity': 'urgent' if today >= due else 'warning', 'due_date': due.isoformat(), 'occurrence_date': due.isoformat()})
             continue
         max_days = max(_offset(rule)[0] for rule in matching)
@@ -324,6 +325,15 @@ def warning_query(core,c,p):
         item['group']='past' if item.get('due_date') and item['due_date']<day else 'current'
         if item['group']=='current' and item.get('due_date')==day==local_day:
             target=core.store.get(c,item['id'])
+            if target['type']=='task' and target['data'].get('due_time'):
+                from .event_time import local_datetime
+                try:
+                    finish=local_datetime(_date(day),_minute(target['data']['due_time']),ZoneInfo(core.store.meta(c,'settings')['timezone']))
+                    if finish<=instant:
+                        item['group']='past'
+                        item['reason']='已过截止时间，结果待核对 '+day+' '+target['data']['due_time']
+                except (TypeError,ValueError,BusinessError):
+                    pass
             if target['type']=='event':
                 data=target['data'];occurrence=item.get('occurrence_date') or day
                 effective={**data,**data.get('exceptions',{}).get(occurrence,{})}

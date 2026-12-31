@@ -141,7 +141,7 @@ class TaskDetailDialog(QDialog):
         data = entity.get("data", {})
         hints = [] if entity.get("type") in {"task", "note", "topic"} else [label_status(entity.get("status"))]
         if data.get("due_date"):
-            hints.append("截止 " + data["due_date"])
+            hints.append("截止 " + data["due_date"] + (" " + data["due_time"] if data.get("due_time") else ""))
         if data.get("estimated_minutes") is not None:
             hints.append(f"预计 {data['estimated_minutes']} 分钟")
         if hints:

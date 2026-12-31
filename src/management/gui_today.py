@@ -215,6 +215,12 @@ class TodayPage(QWidget):
         side = QVBoxLayout(self.reminder_column)
         side.setContentsMargins(0,0,0,0)
         side.setSpacing(12)
+        self.changes=[]
+        self.changes_box=QFrame()
+        self.changes_box.setObjectName('PlanCard')
+        self.changes_layout=QVBoxLayout(self.changes_box)
+        self.changes_box.hide()
+        side.addWidget(self.changes_box)
         side.addWidget(self.attention_box)
 
         self.columns = QGridLayout()
@@ -243,6 +249,24 @@ class TodayPage(QWidget):
         self.render_plan(None)
         self.render_attention()
         self._reflow_columns()
+
+    def set_changes(self,changes,open_change):
+        if self.dead or self.changes==changes:return
+        self.changes=changes
+        self.open_change=open_change
+        clear_layout(self.changes_layout)
+        self.changes_box.setVisible(bool(changes))
+        if changes:
+            self.changes_layout.addWidget(self._reading_label('待核对的变更','SectionHeading'))
+            for change in changes:
+                self.changes_layout.addWidget(self._reading_label(change['summary'],'Body'))
+                self.changes_layout.addWidget(make_button('查看差异',lambda _,i=change['id']:open_change(i)))
+        self.render_plan(self.review_result)
+        self.render_attention()
+
+    def change_buttons(self,target):
+        return [make_button('核对变更',lambda _,i=row['id']:self.open_change(i))
+                for row in self.changes if target and target in row.get('target_ids',[])]
 
     def show_capture(self, visible):
         self.quick_row.setVisible(visible)
@@ -575,6 +599,7 @@ class TodayPage(QWidget):
         elif fixed:meta.append('时段待确认')
         if upcoming:meta.append(upcoming)
         if item.get('location'):meta.append(str(item['location']))
+        if item.get('due_date'):meta.append('截止 '+item['due_date']+(' '+item['due_time'] if item.get('due_time') else ''))
         if not fixed:
             minutes=item.get('planned_minutes')
             meta.append(f'{minutes} 分钟' if minutes is not None else '未估时')
@@ -595,6 +620,7 @@ class TodayPage(QWidget):
             choice.setEnabled(not self.review_saving and not self.review_uncertain and not item.get("target_archived") and item.get("can_review", True) and result != value)
             choice.setAccessibleName((item.get("owner_label", "") + " " + item.get("title", "事项") + "：" + caption).strip())
             choices.addWidget(choice)
+        for button in self.change_buttons(item.get('target_id')):choices.addWidget(button)
         details=QWidget()
         info=QVBoxLayout(details)
         info.setContentsMargins(0,4,0,2)
@@ -748,6 +774,7 @@ class TodayPage(QWidget):
         actions = [heading]
         if self.on_task and item.get('id'):
             actions.append(make_button('查看', lambda _, identifier=item['id']: self.on_task(identifier)))
+        actions.extend(self.change_buttons(item.get('id')))
         self._compact_actions(layout, actions)
         detail = item.get('reason') or item.get('message') or item.get('description') or ''
         if detail and detail != title:

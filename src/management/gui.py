@@ -839,6 +839,7 @@ class MainWindow(QMainWindow):
             if self.closed:
                 return
             active, awaiting = result['active'], result['awaiting_review']
+            self.today_page.set_changes(result.get('changes',[]),self.open_change)
             self._assistant_work_pending = bool(active or awaiting)
             self.jobs_button.setText(f'助手：{active} 项处理中 · {awaiting} 项待核对' if active or awaiting else '助手处理记录')
             self.jobs_button.setVisible(self._assistant_work_pending)
@@ -846,6 +847,16 @@ class MainWindow(QMainWindow):
             self._assistant_activity_pending = False
             # An optional status read must not interrupt manual work.
         self.bridge.query('assistant_activity', loaded, failed)
+
+    def open_change(self, identifier):
+        from .gui_changes import ChangeDialog
+        def saved(receipt):
+            self.saved(receipt)
+            self.refresh_assistant_activity()
+        dialog=ChangeDialog(self.bridge,identifier,self,on_saved=saved,on_jobs=self.open_jobs)
+        self.dialogs.add(dialog)
+        dialog.finished.connect(lambda _:self.dialogs.discard(dialog))
+        dialog.open()
 
     def activate_from_tray(self, command='show'):
         if self.closed:

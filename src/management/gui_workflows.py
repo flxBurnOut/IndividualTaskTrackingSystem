@@ -185,8 +185,13 @@ class JobsDialog(QDialog):
             lines.append("<h3>依据</h3><p>" + html.escape(readable(result["sources"])).replace("\n", "<br>") + "</p>")
         self.detail.setHtml("".join(lines))
         status = job.get("status")
+        self.cancel.setText('保留原值' if status=='awaiting_review' else '取消此处理')
+        partial=result.get('actions_total',0)>len(result.get('actions',[])) or any(
+            item.get('large_candidate') for item in result.get('actions',[]))
+        if partial:
+            self.detail.append('此处仅显示部分候选，请回到原讨论逐页核对完整内容后再采用。')
         self.cancel.setEnabled(status in ("queued", "running", "awaiting_review"))
-        self.apply.setEnabled(status in ("succeeded", "ready", "needs_review", "awaiting_review") and bool(result.get("actions")) and not job.get("applied"))
+        self.apply.setEnabled(not partial and status in ("succeeded", "ready", "needs_review", "awaiting_review") and bool(result.get("actions")) and not job.get("applied"))
 
     def error(self, error):
         self.loading = False
@@ -200,6 +205,12 @@ class JobsDialog(QDialog):
     def apply_job(self):
         job = self.current()
         if job:
+            if job.get('has_change_review'):
+                from .gui_changes import ChangeDialog
+                dialog=ChangeDialog(self.bridge,job['id'],self,on_saved=lambda _:self.changed())
+                dialog.exec()
+                dialog.deleteLater()
+                return
             self.apply.setEnabled(False)
             self.bridge.command("apply_proposal", {"id": job["id"]}, lambda _: self.changed(), self.error)
 

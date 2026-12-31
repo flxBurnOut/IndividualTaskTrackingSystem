@@ -23,7 +23,7 @@ from .assistant_guidance import MCP_INSTRUCTIONS as INSTRUCTIONS
 
 QueryName = Literal[PageQuery, "state", "settings", "capabilities"]
 CommandName = Literal[
-    "adjust_plan","undo_plan_adjustment",
+    "adjust_plan","undo_plan_adjustment","review_change",
     "archive_history","restore_context_read","abandon_export","storage_file","clear_material_cache","clean_residual","rehearse_backup",
     "resolve_original",
     "prune_backup",

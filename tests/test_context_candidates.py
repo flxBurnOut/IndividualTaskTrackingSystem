@@ -40,6 +40,11 @@ def test_more_than_thirty_candidates_are_all_reviewable_and_applied_once(running
         candidate=get_candidate(c,job['id']);assert candidate['actions_total']==100 and len(candidate['actions'])<=30
         complete_candidate(core,c,job,candidate)
     seen=[];after=0
+    detail=core.query('change_review',id=job['id'])
+    assert not detail['complete'] and 'token' not in detail
+    with pytest.raises(BusinessError):
+        command(core,'review_change',{'id':job['id'],'decision':'apply','token':'incomplete'})
+    assert core.query('list',type='task')['total']==0
     while True:
         page=core.query('candidate_actions',operation_id=op,after=after)
         assert cs.size(page)<=cs.MAX_PAGE_BYTES

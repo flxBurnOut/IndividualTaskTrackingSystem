@@ -17,7 +17,7 @@ from management.schemas import BusinessError
 from management.storage import encode
 
 
-from gui_test_support import app
+from gui_test_support import app,app_with_fonts
 
 
 from gui_test_support import ControlledBridge, QueuedCoreBridge, wait
@@ -343,6 +343,105 @@ def test_late_candidate_after_apply_cannot_reenable_old_proposal(assistant_dialo
     dialog.apply.click();bridge.commands[-1]['callback']({'result':{'job_id':'job-a'}})
     old['callback']({'job':proposal('job-a')})
     assert not dialog.apply.isEnabled()
+
+
+def notice_candidate(core,task,*,sourced=True):
+    """Drive the existing candidate pipeline with a deterministic synthetic Agent answer."""
+    from management.session_coordinator import complete_candidate
+    text='合成课程通知：截止时间改为 18:00。'
+    source_ids=[]
+    if sourced:
+        notice=cmd(core,'add_source',{'kind':'notice','title':'课程通知','text':text})['result']['entity']
+        source_ids.append(notice['id'])
+    cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
+    sent=cmd(core,'send_message',{'text':'核对这份合成通知','scope':{'kind':'general'}})['result']
+    proposal={'summary':'核对报告截止时间','sources':['课程通知']+source_ids,'unknowns':[],
+              'actions':[{'command':'update','reason':text,'payload':{
+                  'id':task['id'],'version':task['version'],'patch':{'data':{'due_time':'18:00','source_text':text}}}}]}
+    with core.store.connect() as c:
+        job=core._job(c,sent['job']['id'])
+        complete_candidate(core,c,job,proposal)
+    return job['id']
+
+
+@pytest.mark.parametrize('decision',['apply','keep','conflict','later'])
+def test_notice_comparison_and_receipt_bound_correction(app_with_fonts,tmp_path,decision):
+    from management.gui_changes import ChangeDialog
+    from management.gui_theme import apply_appearance,current_appearance
+    app=app_with_fonts
+    old=current_appearance()
+    apply_appearance(app,{'theme':'light','font_size':13})
+    core=Core(tmp_path/'notice')
+    task=cmd(core,'create',{'type':'task','title':'合成报告','data':{'due_date':'2030-01-08','due_time':'20:00'}})['result']['entity']
+    cmd(core,'create_plan',{'date':'2030-01-08','blocks':[{'target_id':task['id']}]})
+    job=notice_candidate(core,task)
+    bridge=QueuedCoreBridge(core)
+    before=core.query('state')
+    dialog=ChangeDialog(bridge,job)
+    dialog.show()
+    def current():return core.query('get',id=task['id'])['entity']
+    try:
+        wait(app,lambda:bridge.pending==0)
+        assert core.query('state')==before and task['id'] in core.query('assistant_activity')['changes'][0]['target_ids']
+        if decision=='apply':
+            from pathlib import Path
+            app.processEvents()
+            assert dialog.grab().save(str(Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR',str(tmp_path)))/'change-review.png'))
+        text=dialog.detail.toPlainText()
+        assert all(part in text for part in ('课程通知','20:00','18:00','2030-01-08'))
+        if decision=='conflict':
+            cmd(core,'update',{'id':task['id'],'version':task['version'],'patch':{'data':{'due_time':'16:00'}}})
+        action=dialog.keep if decision=='keep' else dialog.confirm
+        action.click()
+        action.click()
+        wait(app,lambda:bridge.pending==0)
+        assert len(bridge.commands)==1
+        if decision=='conflict':
+            assert '16:00' in dialog.detail.toPlainText() and not dialog.confirm.isEnabled()
+            assert current()['data']['due_time']=='16:00'
+            return
+        assert core.query('list',type='feedback')['total']==0
+        assert core.query('assistant_activity')['awaiting_review']==0
+        if decision=='keep':
+            assert current()==task and core.query('job',id=job)['job']['status']=='cancelled'
+            return
+        assert current()['data']['due_time']=='18:00' and dialog.undo.isVisible()
+        name,payload,options=bridge.commands[0]
+        assert core.command(name,payload,**options)['replayed']
+        if decision=='later':
+            cmd(core,'update',{'id':task['id'],'version':current()['version'],'patch':{'data':{'due_time':'17:00'}}})
+        dialog.undo.click()
+        wait(app,lambda:bridge.pending==0)
+        assert current()['data']['due_time']==('17:00' if decision=='later' else '20:00')
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+        apply_appearance(app,old)
+
+
+def test_pending_change_timeout_reuses_original_decision(app):
+    from management.gui_changes import ChangeDialog
+    bridge=ControlledBridge()
+    dialog=ChangeDialog(bridge,'suggestion')
+    dialog.show()
+    try:
+        bridge.deliver('change_review',{'id':'suggestion','complete':True,'token':'proof','epoch':bridge.epoch,
+            'revision':10,'items':[],'summary':'<b>Text only</b>','conflict':''})
+        assert '<b>Text only</b>' in dialog.detail.toPlainText()
+        dialog.confirm.click()
+        bridge.commands[0]['error']({'code':'connection_lost','message':'待核对'})
+        dialog.reject()
+        assert dialog.isVisible() and dialog.retry.isVisible()
+        dialog.retry.click()
+        assert bridge.commands[0]['options']==bridge.commands[1]['options']
+        assert bridge.commands[0]['payload']==bridge.commands[1]['payload']
+        bridge.commands[1]['callback']({'result':{'decision':'apply'},'epoch':bridge.epoch,'revision':11})
+        assert dialog.undo.isVisible()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
 
 
 def test_real_candidate_confirmation_and_same_scope_reopen_without_model(app,tmp_path):
