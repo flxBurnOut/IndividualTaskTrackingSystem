@@ -81,6 +81,9 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
                     p[key] = int(p[key])
                 except (TypeError, ValueError, OverflowError):
                     raise BusinessError('validation', f'{key} 需要整数。') from None
+        if name=='backup_health':
+            from .storage_cleanup import backup_status
+            return {'health':backup_status(self,{})[0]}
         if name=='storage_overview':
             from .storage_cleanup import overview
             with self.store.connect() as c:

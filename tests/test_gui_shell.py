@@ -824,6 +824,23 @@ def test_text_is_complete_across_main_pages_and_secondary_windows(app_v2, shell,
             shell.poll.start()
 
 
+def test_backup_notice_rechecks_without_stacking_and_opens_settings(app_v2,shell,monkeypatch):
+    assert shell.backup_notice.isVisible() and '尚未关联' in shell.backup_notice.text()
+    visits=[]
+    monkeypatch.setattr(shell,'open_settings',lambda page:visits.append(page))
+    callbacks=[]
+    monkeypatch.setattr(shell.bridge,'query',lambda name,loaded,failed:callbacks.append(loaded))
+    shell.check_backup_health()
+    shell.check_backup_health()
+    callbacks[1]({'health':'offline'})
+    shell.backup_notice.click()
+    assert visits==['数据与高级'] and '介质离线' in shell.backup_notice.text()
+    shell.check_backup_health()
+    callbacks[2]({'health':'verified'})
+    callbacks[0]({'health':'failed'})
+    assert shell.backup_notice.isHidden()
+
+
 def test_five_sections_six_creation_types_and_removed_toolbar(app_v2, shell):
     assert list(shell.nav_buttons) == ["dashboard", "today", "tasks", "projects", "reviews"]
     assert [widget.text().split("  ")[0] for widget in shell.nav_buttons.values()] == ["总览", "今天", "任务", "项目与课程", "复盘"]

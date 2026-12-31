@@ -171,10 +171,7 @@ class CommandOperations:
             return clean_residual(self,p)
         if name=='rehearse_backup':
             from .storage_maintenance import rehearse
-            from .resources import _write_json
-            result=rehearse(self.resources,p['path'],p['work_parent'])
-            _write_json(self.root/'verified-backup.json',{'snapshot':str(Path(p['path']).absolute())},replace=True)
-            return result
+            return rehearse(self.resources,p['path'],p['work_parent'],expected_epoch=self.query('state')['epoch'])
         if name=='resolve_original':
             from .original_review import prepare_resolution
             return prepare_resolution(self,p)
@@ -314,6 +311,13 @@ class CommandOperations:
             from . import storage_cleanup as sc
             return sc.apply_file(self,c,p,rid,prepared) if name=='storage_file' else sc.reset_cache(self,c,rid,prepared)
         if name in {'clean_residual','rehearse_backup'}:
+            if name=='rehearse_backup':
+                from .storage_cleanup import selected_backup
+                from .resources import _write_json, _digest
+                path,_=selected_backup(self,{'snapshot':p['path']},required=True)
+                if _digest(path/'manifest.json')[0]!=prepared['manifest_sha256']:
+                    raise BusinessError('storage_changed','快照已变化，请重新演练。')
+                _write_json(self.root/'verified-backup.json',{'snapshot':str(path)},replace=True)
             self.store.change(c,rid,name)
             return prepared
         if name=='resolve_original':

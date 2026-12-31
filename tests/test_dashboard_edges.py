@@ -183,7 +183,7 @@ def test_startup_cursor_skips_history_and_keeps_concurrent_change_and_epoch_rese
         workspace_page=SimpleNamespace(set_types=lambda *_: None),
         connection_label=SimpleNamespace(setText=lambda *_: None),
         refresh=lambda: refreshes.append('refresh'), refresh_assistant_activity=lambda: None,
-        load_display_preferences=lambda: None, show_error=pytest.fail)
+        load_display_preferences=lambda: None, check_backup_health=lambda: None, show_error=pytest.fail)
     MainWindow.load_capabilities(host)
     initial = core.query('capabilities')
     create(core, 'task', 'Created while the first page loads')

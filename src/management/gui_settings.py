@@ -348,7 +348,7 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         verify = SettingsGroup('核验与恢复', '抽查只检查部分内容。恢复演练会验证完整快照，正式恢复请使用新目录。')
         data_root.addWidget(verify)
         audit_actions = ActionRow()
-        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('恢复演练','rehearse')]:
+        for label, mode in [('抽查备份', 'sample'), ('全量核验备份', 'full'), ('恢复演练并重新关联','rehearse')]:
             button = QPushButton(label)
             button.clicked.connect(lambda _, selected=mode: self.audit_backup(selected))
             audit_actions.addWidget(button)
@@ -923,7 +923,12 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         show = lambda result: self._storage_result(readable(result.get('result', result)))
         if mode=='rehearse':
             parent=QFileDialog.getExistingDirectory(self,'选择临时恢复演练目录，演练结束后回收副本')
-            if parent:self.bridge.command('rehearse_backup',{'path':path,'work_parent':parent},show,self.error)
+            if parent:
+                self.data_result.show()
+                self.data_result.setPlainText('正在隔离恢复并核对本库快照，成功后更新关联…')
+                self.bridge.command('rehearse_backup',{'path':path,'work_parent':parent},
+                    lambda r:self._storage_result('恢复演练通过，已关联所选快照。'),
+                    lambda e:self._storage_result(e.get('message','请刷新核对演练回执。')))
             return
         if mode != 'prune':
             self.bridge.query('verify_backup', show, self.error, path=path, sample=20 if mode == 'sample' else None)

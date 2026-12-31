@@ -14,6 +14,8 @@ from .storage import encode
 READABLE = {'.pdf','.docx','.pptx','.xlsx','.eml','.txt','.md','.csv','.tsv','.log','.json','.html','.htm',
             '.png','.jpg','.jpeg','.webp','.bmp','.gif','.tif','.tiff'}
 MODES = {'trash','restore','purge','clear','reference'}
+BACKUP_ERRORS = (BusinessError, ResourceError, OSError, sqlite3.Error, ValueError, KeyError,
+                 TypeError, AttributeError, OverflowError, RecursionError)
 
 
 def initialize(c):
@@ -61,6 +63,19 @@ def page(core,c,p):
     return {'items':items,'total':total,'next_offset':offset+limit if offset+limit<total else None}
 
 
+def backup_status(core, p, details=None):
+    """Only advisory. Never authorize removal from an old status or a failed probe."""
+    try:
+        path, manifest = selected_backup(core, p, details=details)
+        return ('verified' if path else 'unconfigured'), path, manifest
+    except BACKUP_ERRORS as exc:
+        reason = {'BACKUP_BUSY':'busy', 'BACKUP_OFFLINE':'offline', 'BACKUP_MISSING':'invalid_path',
+                  'SPACE_MISMATCH':'wrong_space'}.get(getattr(exc,'code',None),'failed')
+        if getattr(exc, 'winerror', None) in {21, 53, 64, 67, 1167, 1231}:
+            reason = 'offline'
+        return reason, None, None
+
+
 def overview(core,c):
     """Read metadata only. No file scan, cleanup authorization or caller-selected path."""
     from . import upgrade_storage
@@ -83,9 +98,10 @@ def overview(core,c):
         result[key] = {'count': len(files), 'bytes': sum(size for _,size in files), 'covered': None}
     try:
         metadata = {}
-        path, manifest = selected_backup(core, {}, details=metadata)
+        health, path, manifest = backup_status(core, {}, details=metadata)
+        result['health'] = health
         if not path:
-            result['state'] = 'missing'
+            result['state'] = 'missing' if health=='unconfigured' else 'unavailable'
             return result
         assets = {(a['sha256'],a['size']) for a in manifest['assets']}
         # Rehearsal and backup commands themselves also advance the revision.
@@ -99,6 +115,7 @@ def overview(core,c):
         result['state'] = 'recorded'
     except errors:
         result['state'] = 'unavailable'
+        result['health'] = 'failed'
     return result
 
 
@@ -107,21 +124,33 @@ def selected_backup(core,p, *, required=False, details=None):
     from contextlib import closing
     value = p.get('snapshot')
     pointer = _plain_path(core.root/'verified-backup.json')
-    if not value and pointer.is_file():
-        value = _read_json(pointer).get('snapshot')
+    if not value and pointer.exists():
+        value = _read_json(pointer)['snapshot']
+        if not isinstance(value,str) or not Path(value).is_absolute():
+            raise ResourceError('INVALID_MANIFEST','备份关联记录无效。')
     if not value:
         if required:
             raise BusinessError('backup_required','请先选择经过完整恢复演练的数据目录外备份。')
         return None,None
-    path=_plain_path(value)
+    candidate=Path(value)
+    if candidate.anchor and not Path(candidate.anchor).is_dir():
+        raise ResourceError('BACKUP_OFFLINE','请连接备份介质。')
+    path=_plain_path(candidate)
+    if not path.is_dir():
+        raise ResourceError('BACKUP_MISSING','未找到已关联的快照目录。')
     base=backup_v3.repository(path)
     if base==core.root or core.root in base.parents:
         raise BusinessError('backup_required','请选择当前数据目录外的备份。')
     with backup_v3.vault(base):
         manifest, proof = storage_migration.proof_for(path, include_receipt=True)
-        with closing(backup_v3.read_database(path/'database.sqlite3',manifest)) as old, core.store.connect() as c:
+        db=_plain_path(path/'database.sqlite3',file=True)
+        if (manifest.get('format')!=backup_v3.FORMAT or manifest.get('state')!='complete'
+                or manifest.get('id')!=path.name or db.stat().st_size!=manifest['database']['size']
+                or type(proof.get('verified_at')) not in (int,float)):
+            raise ResourceError('INVALID_MANIFEST','请重新核验备份清单及演练回执。')
+        with closing(backup_v3.read_database(db,manifest)) as old, core.store.connect() as c:
             if core.store.meta(old,'epoch')!=core.store.meta(c,'epoch'):
-                raise BusinessError('backup_required','所选备份属于另一数据空间。')
+                raise ResourceError('SPACE_MISMATCH','所选备份属于另一数据空间。')
             if details is not None:
                 details.update(verified_at=proof['verified_at'], revision=core.store.meta(old,'revision'))
     return path,manifest
@@ -147,8 +176,13 @@ def file_info(core,c,p):
         e.id IN (SELECT source_id FROM links WHERE target_id=? UNION SELECT target_id FROM links WHERE source_id=?
         UNION SELECT parent_id FROM entities WHERE id=? UNION SELECT json_extract(data,'$.source_owner_id') FROM entities WHERE id=?)
         ORDER BY e.type,e.title""",(entity['id'],)*4)]
-    path,manifest=selected_backup(core,p)
-    backed=bool(manifest and any(a['sha256']==sha and a['size']==f['size'] for a in manifest['assets']))
+    health,path,manifest=backup_status(core,p)
+    backed=None
+    if manifest:
+        try:
+            backed=any(a['sha256']==sha and a['size']==f['size'] for a in manifest['assets'])
+        except BACKUP_ERRORS:
+            health,path='failed',None
     actual=_archive_path(core.root/library.ROOT_NAME/library.relative(f['relative_path']))
     internal=_plain_path(core.root/'blobs'/sha)
     free=0
@@ -158,7 +192,8 @@ def file_info(core,c,p):
                                  others,same,alternate,backed,str(path),f['size'],None if entity['archived'] else actual.is_file()]).encode()).hexdigest()
     return {**f,'version':entity['version'],'title':entity['title'],'archived':entity['archived'],'preview_token':token,
             'links':links,'other_records':others,'shared_path':bool(same),'alternate':alternate,'other_paths':len(alternative),
-            'missing':not actual.is_file(),'backed_up':backed,'backup_snapshot':str(path) if path else None,'releasable_bytes':free}
+            'missing':not actual.is_file(),'backed_up':backed,'backup_health':health,
+            'backup_snapshot':str(path) if path else None,'releasable_bytes':free}
 
 
 def verify_removal(info, *, digest=False):

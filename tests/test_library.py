@@ -706,3 +706,58 @@ def test_storage_overview_separates_receipts_originals_and_upgrade_without_rehas
     unavailable = core.query('storage_overview')
     assert unavailable['state'] == 'unavailable' and unavailable['trash']['covered'] is None
     assert core.query('state') == state
+
+
+def test_backup_failures_do_not_block_local_restore_or_authorize_removal(tmp_path,monkeypatch):
+    from management import backup_v3
+    core,_,e,path=owned_original(tmp_path)
+    original=path.read_bytes()
+    assert core.query('backup_health')['health']=='unconfigured'
+    vault=tmp_path/'vault'
+    vault.mkdir()
+    snap=cmd(core,'backup',{'target_dir':str(vault)})['path']
+    args={'path':snap,'work_parent':str(tmp_path)}
+    cmd(core,'rehearse_backup',args)
+    def preview():
+        return core.query('storage_file_preview',id=e['id'])
+    def act(mode):
+        info=preview()
+        return cmd(core,'storage_file',{'id':e['id'],'version':info['version'],'mode':mode,
+            'confirm':True,'permanent':mode=='purge','preview_token':info['preview_token']})
+    with backup_v3.vault(vault):
+        assert core.query('backup_health')['health']=='busy'
+        assert preview()['backed_up'] is None
+        with pytest.raises(BusinessError,match='覆盖'):
+            act('clear')
+    with monkeypatch.context() as m:
+        is_dir=Path.is_dir
+        m.setattr(Path,'is_dir',lambda p:False if p==Path(vault.anchor) else is_dir(p))
+        assert core.query('backup_health')['health']=='offline'
+    moved=vault.rename(tmp_path/'moved')
+    assert core.query('storage_overview')['health']=='invalid_path'
+    assert preview()['backed_up'] is None and not vault.exists()
+    for mode in ('clear','purge'):
+        with pytest.raises(BusinessError,match='覆盖'):
+            act(mode)
+        assert path.read_bytes()==original
+    act('trash')
+    assert preview()['archived'] and preview()['backed_up'] is None
+    path.write_bytes(b'conflict')
+    with pytest.raises(BusinessError,match='原位置'):
+        act('restore')
+    assert path.read_bytes()==b'conflict'
+    path.unlink()
+    act('restore')
+    assert path.read_bytes()==original
+    other=Core(tmp_path/'other')
+    vault2=tmp_path/'vault2'
+    vault2.mkdir()
+    foreign=cmd(other,'backup',{'target_dir':str(vault2)})['path']
+    pointer=core.root/'verified-backup.json'
+    previous=pointer.read_bytes()
+    with pytest.raises((BusinessError,ResourceError),match='数据空间'):
+        cmd(core,'rehearse_backup',{**args,'path':foreign})
+    assert pointer.read_bytes()==previous
+    cmd(core,'rehearse_backup',{**args,'path':str(moved/'snapshots'/Path(snap).name)})
+    assert core.query('backup_health')['health']=='verified' and preview()['backed_up']
+    assert not vault.exists()

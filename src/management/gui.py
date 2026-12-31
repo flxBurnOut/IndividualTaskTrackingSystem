@@ -384,6 +384,15 @@ class MainWindow(QMainWindow):
         self.activity_label = QLabel()
         self.statusBar().addWidget(self.connection_label, 1)
         self.statusBar().addPermanentWidget(self.activity_label)
+        self.backup_notice = make_button('', lambda: self.open_settings(page='数据与高级'))
+        self.backup_notice.setObjectName('QuietButton')
+        self.backup_notice.hide()
+        self.statusBar().addPermanentWidget(self.backup_notice)
+        self._backup_check = QTimer(self)
+        self._backup_check.setInterval(300000)
+        self._backup_check.timeout.connect(self.check_backup_health)
+        self._backup_check.start()
+        self._backup_generation = 0
         self.nav_buttons["dashboard"].setChecked(True)
 
     def refresh_global_metrics(self):
@@ -468,6 +477,22 @@ class MainWindow(QMainWindow):
         self.codex_connection_retry.setText('检查连接' if value.get('ready') else '连接 Codex')
         self.codex_connection_retry.setEnabled(not value.get('connect_pending'))
 
+    def check_backup_health(self):
+        if self.closed or self.close_requested:
+            return
+        from .gui_storage import BACKUP_STATUS
+        self._backup_generation += 1
+        generation = self._backup_generation
+        def display(result):
+            if self.closed or generation != self._backup_generation:
+                return
+            status = result.get('health','failed')
+            title, help_text = BACKUP_STATUS.get(status, BACKUP_STATUS['failed'])
+            self.backup_notice.setText(title + ' ›')
+            self.backup_notice.setToolTip(help_text)
+            self.backup_notice.setVisible(status != 'verified')
+        self.bridge.query('backup_health',display,lambda error: display({}))
+
     def load_capabilities(self):
         def loaded(result):
             # Capture the boundary before the first page reads. A write during
@@ -486,6 +511,7 @@ class MainWindow(QMainWindow):
             self.workspace_page.set_types(self.type_map)
             self.load_display_preferences()
             self.connection_label.setText("本地记录已连接")
+            self.check_backup_health()
             self.refresh()
         self.bridge.query("capabilities", loaded, self.show_error)
 
@@ -728,6 +754,7 @@ class MainWindow(QMainWindow):
             dialog.exec()
         finally:
             dialog.deleteLater()
+            self.check_backup_health()
 
     def open_habits(self, *_args, reminders=False):
         from .gui_workflows import HabitsDialog

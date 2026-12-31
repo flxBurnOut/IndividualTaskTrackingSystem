@@ -6,6 +6,17 @@ from PySide6.QtWidgets import (QCheckBox,QComboBox,QDialog,QFileDialog,QFormLayo
     QLineEdit,QListWidget,QListWidgetItem,QMessageBox,QPushButton,QTabWidget,QVBoxLayout,QWidget)
 
 
+BACKUP_STATUS = {
+    'unconfigured': ('尚未关联备份', '请创建增量备份或选择已有快照，完成恢复演练后关联。'),
+    'offline': ('备份介质离线', '请连接磁盘或网络位置，再刷新备份状态。'),
+    'invalid_path': ('备份路径失效', '请检查快照目录。若已移动，请重新关联。'),
+    'wrong_space': ('备份数据空间不符', '请选择本数据空间的快照重新关联。'),
+    'busy': ('备份目录使用中', '等待操作结束后刷新，系统也会自动重查。'),
+    'failed': ('备份核验失败', '请核对内容池和演练回执，重新执行恢复演练。'),
+    'verified': ('已验证关联', '演练回执与快照清单匹配。清理时仍需逐件核验。'),
+}
+
+
 def overview_text(result):
     from datetime import datetime
     def stamp(value):
@@ -16,7 +27,8 @@ def overview_text(result):
             return '待核验'
     if not result:
         return '备份记录读取失败。原件覆盖和可释放空间待核验，请刷新重试。'
-    lines = []
+    status = result.get('health', 'verified' if result.get('rehearsal') else 'failed')
+    lines = ['  ·  '.join(BACKUP_STATUS[status])]
     created = result.get('created_at')
     lines.append('最近创建回执  ' + (stamp(created) if created else '暂无本库记录'))
     proof = result.get('rehearsal')
@@ -205,8 +217,9 @@ class StorageDialog(QDialog):
                 self.status.setText('已停止清理。请选择覆盖这份原件且通过恢复演练的完整备份，或先移入回收站。')
                 return
             links='\n'.join(r['title']+' · '+r['type'] for r in info['links'])
+            coverage={True:'是', False:'否', None:'待核验'}[info['backed_up']]
             message=(f"{info['relative_path']}\n关联记录 {len(info['links'])} 项，其他内容引用 {info['other_records']} 项。\n"
-                     f"已验证备份覆盖此文件：{'是' if info['backed_up'] else '未确认'}。")
+                     f"演练清单覆盖此文件：{coverage}。")
             if mode in ('clear','purge'):
                 estimate = info.get('releasable_bytes')
                 message += f"\n预计可释放 {estimate:,} 字节。" if estimate is not None else "\n可释放空间待核验。"

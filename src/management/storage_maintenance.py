@@ -13,11 +13,13 @@ from .resources import ResourceManager, ResourceError, _archive_path, _connect_r
 from .resources import _native_path, _plain_path, _read_json, _write_json
 
 
-def rehearse(manager, snapshot, parent):
+def rehearse(manager, snapshot, parent, *, expected_epoch=None):
     """Prove the restored bytes and DB are usable, then remove our disposable copy."""
     from PySide6.QtCore import QFile, QIODevice
     snapshot = _plain_path(snapshot)
     base = backup_v3.repository(snapshot)
+    if expected_epoch is not None and (base == manager.root or manager.root in base.parents):
+        raise ResourceError('INVALID_DESTINATION','请选择数据目录外的快照。')
     parent = _plain_path(parent)
     if not parent.is_dir() or any(parent == r or r in parent.parents for r in (manager.root, base)):
         raise ResourceError('INVALID_DESTINATION', '请选择正式资料和备份内容池以外的已有演练目录。')
@@ -28,6 +30,10 @@ def rehearse(manager, snapshot, parent):
         tables = ('entities', 'links', 'changes', 'receipts')
         db = target / 'database.sqlite3'
         with closing(_connect_readonly(db)) as conn, closing(backup_v3.read_database(snapshot / 'database.sqlite3',manifest)) as original:
+            if expected_epoch is not None:
+                from .storage import Store
+                if Store.meta(original,'epoch')!=expected_epoch:
+                    raise ResourceError('SPACE_MISMATCH','所选快照属于另一数据空间，原关联未改变。')
             if conn.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or conn.execute('PRAGMA foreign_key_check').fetchone():
                 raise ResourceError('INVALID_DATABASE', '恢复库校验失败。')
             known = {r[0] for r in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
