@@ -101,6 +101,7 @@ class TodayPage(QWidget):
         self.past_expanded = False
         self.bridge, self.on_plan, self.on_manual, self.on_review, self.on_task = bridge, on_plan, on_manual, on_review, on_task
         self.on_changed = on_changed
+        self.on_owner = None
         self.dialogs = []
         self.daily_tasks_result = None
         self.tasks_offset = 0
@@ -564,6 +565,8 @@ class TodayPage(QWidget):
         items=result.get('items',[])
         if not items:
             self.plan_layout.addWidget(self._reading_label('这一天以休息为主' if plan.get('mode')=='rest' else '这份计划还没有任务','SectionHeading'))
+            moved=(result.get('adjustment_history') or {}).get('moved_out')
+            if moved:self.plan_layout.addWidget(self._reading_label(f'已移出 {moved} 项','Quiet'))
             return
         from .reviews import task_workload
         workload=result.get('workload') or task_workload(items)
@@ -572,7 +575,9 @@ class TodayPage(QWidget):
         self.progress.title.setText('任务进度')
         self.progress.set_counts(workload)
         summary=result.get('summary',{})
-        self.progress.explanation.setText(workload_text(workload,summary))
+        history=result.get('adjustment_history') or {}
+        moved=f"  ·  已移出 {history['moved_out']} 项" if history.get('moved_out') else ''
+        self.progress.explanation.setText(workload_text(workload,summary)+moved)
         self.plan_layout.addWidget(self.progress)
         if plan.get('title') and plan['title']!=self.date_iso()+' 的计划':
             self.plan_layout.addWidget(self._reading_label(plan['title'],'Quiet'))
@@ -626,8 +631,11 @@ class TodayPage(QWidget):
         info.setContentsMargins(0,4,0,2)
         if item.get('owner_label'):info.addWidget(self._reading_label(item['owner_label'],'Quiet'))
         if item.get('completion_gate'):info.addWidget(self._reading_label(str(item['completion_gate']),'Body'))
-        if self.on_task:
-            self._compact_actions(info,[make_button('打开事项',lambda:self.on_task(item['target_id']))])
+        links=[]
+        if self.on_task:links.append(make_button('打开事项',lambda:self.on_task(item['target_id'])))
+        if self.on_owner and item.get('owner_id'):
+            links.append(make_button('查看归属',lambda:self.on_owner(item['owner_id'])))
+        if links:self._compact_actions(info,links)
         if info.count():
             toggle=make_button('详情')
             toggle.setObjectName('QuietButton')

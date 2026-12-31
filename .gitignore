@@ -50,6 +50,7 @@
 !/docs/发布说明_1.8.1.md
 !/docs/发布说明_1.9.0.md
 !/docs/发布说明_1.9.1.md
+!/docs/发布说明_2.0.0.md
 
 # Required build inputs and reusable package verification.
 /packaging/*

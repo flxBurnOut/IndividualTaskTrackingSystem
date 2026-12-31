@@ -32,6 +32,23 @@ def test_dashboard_does_not_show_past_warnings_as_current_and_links_owners(tmp_p
     assert not result['plan']['has_plan']
 
 
+def test_progress_scope_pages_and_workspace_drilldown(tmp_path):
+    core=Core(tmp_path)
+    first,second=[cmd(core,'create_academic_term',{'title':s})['term']['id'] for s in ('Term A','Term B')]
+    courses=[cmd(core,'create',{'type':'course','title':f'Course {n:02}','term_id':first if n<10 else second})['entity'] for n in range(11)]
+    for status in ('done','active','draft'):
+        cmd(core,'create',{'type':'task','title':'Task '+status,'parent_id':courses[0]['id'],'status':status})
+    before=core.query('state')
+    result=core.query('dashboard',progress=True,term_scope=first)
+    assert len(result['owners'])==8 and result['owners_more']
+    rest=core.query('dashboard',progress=True,term_scope=first,owner_offset=8)
+    assert [o['id'] for o in result['owners']+rest['owners']]==[o['id'] for o in courses[:10]]
+    summary=core.query('object_workspace',id=courses[0]['id'],term_scope=first)['summary']
+    assert (result['owners'][0]['total'],result['owners'][0]['done'])==(summary['total_tasks'],summary['done_tasks'])
+    assert [o['id'] for o in core.query('dashboard',progress=True,term_scope=second)['owners']]==[courses[10]['id']]
+    assert core.query('state')==before
+
+
 def test_week_preview_respects_actual_day_cancellation_and_dates(tmp_path):
     core=Core(tmp_path)
     cmd(core,'create',{'type':'event','title':'Wednesday tutorial','data':{'date':'2026-09-16','recurrence':'weekly','until':'2026-10-01','time_kind':'exact','start':'12:00','end':'13:00','timezone':'Asia/Shanghai','hard':True,'exceptions':{'2026-09-23':{'cancelled':True}}}})

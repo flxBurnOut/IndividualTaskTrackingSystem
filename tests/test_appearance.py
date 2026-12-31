@@ -405,7 +405,7 @@ def test_chart_entry_keeps_its_preview_when_async_preferences_arrive(settings):
     dialog.set_display_preferences({'settings': {'charts': {'weekly_style': 'tiles', 'dashboard_today_style': 'ring'}}, 'epoch': 'synthetic', 'revision': 11})
     assert dialog._chart_preview_key == 'dashboard_today_style'
     assert dialog.chart_preview.chart_style == 'ring'
-    assert '今日计划' in dialog.chart_preview_note.text()
+    assert '当日计划' in dialog.chart_preview_note.text()
 
 
 def test_codex_visibility_save_does_not_enable_ai_or_conflict_with_own_display_save(settings):

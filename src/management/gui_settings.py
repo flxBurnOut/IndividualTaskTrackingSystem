@@ -132,8 +132,8 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         chart_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         self.chart_pickers = {}
         self.chart_labels = {
-            'dashboard_today_style': '总览 · 今日计划',
-            'dashboard_tasks_style': '总览 · 任务概况',
+            'dashboard_today_style': '进度 · 当日计划',
+            'dashboard_tasks_style': '进度 · 全部有效任务',
             'review_daily_style': '复盘 · 当日反馈',
             'review_weekly_style': '复盘 · 本周汇总',
             'weekly_style': '复盘 · 每天的情况',
@@ -197,7 +197,7 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         self.assistant_visibility_save.setEnabled(False)
         self.assistant_visibility_save.clicked.connect(self.save_assistant_visibility)
         visibility_actions=ActionRow();visibility_actions.addWidget(self.assistant_visibility_save);provider_layout.addWidget(visibility_actions)
-        visibility_help = QLabel('入口显示与使用授权分别保存。即使隐藏面板中的助手操作，左下角仍可打开本页；已有处理记录仍可查看。')
+        visibility_help = QLabel('入口显示与使用授权分别保存。即使隐藏面板中的助手操作，仍可从“更多”打开本页；已有处理记录仍可查看。')
         visibility_help.setWordWrap(True)
         visibility_help.setObjectName('Hint')
         provider_layout.addWidget(visibility_help)

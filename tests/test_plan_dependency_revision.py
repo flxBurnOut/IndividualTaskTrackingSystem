@@ -306,6 +306,28 @@ def test_reorder_and_estimate_respect_dependencies_and_events(core):
         core.query('preview_plan_adjustment',**adjustment(core,a))
 
 
+def test_move_progress_original_and_current_denominators(core):
+    tasks=[task(core,str(i)) for i in range(5)]
+    plan(core,[{'target_id':t['id']} for t in tasks],day=TODAY)
+    for t in tasks[:2]:
+        command(core,'record_feedback',{'target_id':t['id'],'business_date':TODAY,
+            'dimensions':{'completion':'done'},'source_text':'Confirmed complete'})
+    req=adjustment(core,tasks[-1])
+    req['token']=core.query('preview_plan_adjustment',**req)['token']
+    command(core,'adjust_plan',req,'moved-for-comparison')
+    value=core.query('dashboard',date=TODAY,progress=True)
+    assert value['workload']['done']==2 and value['workload']['total']==4
+    assert value['history']['original_count']==5 and value['history']['original_done']==2
+    assert value['history']['moved_out']==1
+    command(core,'record_feedback',{'target_id':tasks[-1]['id'],'business_date':FUTURE,
+        'dimensions':{'completion':'done'},'source_text':'Confirmed next day'})
+    value=core.query('dashboard',date=TODAY,progress=True)
+    assert value['week_workload']['done']==3 and value['week_workload']['total']==5
+    assert value['history']['original_done']==2
+    with pytest.raises(BusinessError):
+        command(core,'undo_plan_adjustment',{'request_id':'moved-for-comparison'})
+
+
 def test_public_create_job_cannot_inject_internal_plan_baseline(core):
     command(core, 'settings', {'settings': {'ai': {'enabled': True}}})
     before = core.query('state')

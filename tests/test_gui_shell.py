@@ -452,7 +452,7 @@ def test_all_tutorial_steps_align_with_real_controls_and_keep_business_read_only
     try:
         apply_appearance(app_v2,{'theme':theme,'font_size':size})
         shell.resize(1120 if size==13 else 1040,800 if size==13 else 760);shell.move(79,61)
-        for section,key in [('dashboard','dashboard'),('today','today'),('tasks','tasks'),
+        for section,key in [('dashboard','dashboard'),('today','today'),('plan','schedule'),('tasks','tasks'),
                             ('projects','projects'),('reviews','review.daily')]:
             shell.navigate(section)
             if section=='reviews':shell.review_page.tabs.setCurrentIndex(0)
@@ -498,7 +498,7 @@ def test_all_tutorial_steps_align_with_real_controls_and_keep_business_read_only
         report['business_unchanged']=(after['epoch']==before['epoch'] and after['revision']==before['revision']
             and after['counts']==before['counts'] and client.query('settings')['settings']==settings_before
             and client.query('jobs')['total']==jobs_before)
-        expected={'dashboard','today','tasks','projects','review.daily','review.weekly','habits','plan','editor',
+        expected={'dashboard','today','schedule','tasks','projects','review.daily','review.weekly','habits','plan','editor',
                   'discussion','timetable','settings.display','settings.timetable','settings.data','settings.codex'}
         assert {record['tour'] for record in records}==expected
         report['tour_keys']=sorted(expected)
@@ -839,6 +839,106 @@ def test_backup_notice_rechecks_without_stacking_and_opens_settings(app_v2,shell
     callbacks[2]({'health':'verified'})
     callbacks[0]({'health':'failed'})
     assert shell.backup_notice.isHidden()
+
+
+@pytest.mark.parametrize('agent',[True,False])
+def test_daily_control_loop_without_required_text(app_v2,tmp_path,agent):
+    import asyncio
+    from management.core import Core
+    from management.gui_changes import ChangeDialog
+    from management.mcp_server import create_server
+    from test_appearance import LocalClient
+    from test_ux_workflows import cmd,notice_candidate
+    core=Core(tmp_path/'daily-loop')
+    day=core.query('task_pool')['date']
+    term=cmd(core,'create_academic_term',{'title':'演练学期'})['result']['term']['id']
+    owner=cmd(core,'create',{'type':'course','title':'演练课程','term_id':term})['result']['entity']
+    a,b=[cmd(core,'create',{'type':'task','parent_id':owner['id'],'title':title,
+        'data':{'due_date':day,'due_time':'20:00'}})['result']['entity'] for title in ('报告','练习')]
+    cmd(core,'create_plan',{'date':day,'blocks':[{'target_id':a['id']},{'target_id':b['id']}]})
+    if agent:notice_candidate(core,a)
+    before=core.query('state')
+    window=MainWindow(core.root,client_factory=lambda _:LocalClient(core))
+    window.onboarding.set_automatic(False)
+    window.poll.stop()
+    window.show()
+    def idle():
+        wait(app_v2,lambda:not window.bridge.callbacks and not window.page_transition.is_active())
+    def click(label):
+        def button():
+            return next((w for w in window.today_page.plan_box.findChildren(QPushButton)
+                        if w.text()==label and w.isVisible() and w.isEnabled()),None)
+        wait(app_v2,lambda:button() is not None)
+        button().click()
+        idle()
+    try:
+        idle()
+        assert window.section=='today' and not window.today_page.quick_input.isVisible()
+        if agent:
+            click('核对变更')
+            dialog=next(w for w in window.dialogs if isinstance(w,ChangeDialog))
+            assert '20:00' in dialog.detail.toPlainText() and '18:00' in dialog.detail.toPlainText()
+            assert core.query('state')==before
+            dialog.confirm.click()
+            idle()
+            assert dialog.receipt and dialog.receipt['result']['decision']=='apply'
+            dialog.dismiss.click()
+            idle()
+        click('完成')
+        click('未完成')
+        assert core.query('daily_review',date=day)['workload']['incomplete']==1
+        window.today_page.manual_button.click()
+        idle()
+        board=window.plan_page
+        assert not board.change.isEnabled()
+        board.tasks.setCurrentRow(1)
+        board.change.click()
+        dialog=board.dialog
+        next(w for w in dialog.findChildren(QPushButton) if w.text()=='后一天').click()
+        dialog.inspect.click()
+        idle()
+        dialog.confirm.click()
+        idle()
+        assert board.tasks.count()==1 and board.undo_button.isVisible()
+        board.undo_button.click()
+        idle()
+        assert board.tasks.count()==2
+        window.nav_buttons['progress'].click()
+        idle()
+        progress=window.dashboard_page
+        progress.term_filter.setCurrentIndex(progress.term_filter.findData(term))
+        idle()
+        summary=progress.result['owners'][0]
+        assert summary['id']==owner['id'] and summary['total']==2
+        progress.verticalScrollBar().setValue(progress.verticalScrollBar().maximum())
+        wait(app_v2,lambda:any(w.isVisible() for w in progress.findChildren(QPushButton,'OwnerOpen')))
+        position=progress.verticalScrollBar().value()
+        next(w for w in progress.findChildren(QPushButton,'OwnerOpen') if w.isVisible()).click()
+        idle()
+        assert window.workspace_page.current_entity['id']==owner['id']
+        detail=window.workspace_page.last_result['summary']
+        assert detail['total_tasks']==summary['total'] and detail['done_tasks']==summary['done']
+        window.context_actions['back'].click()
+        idle()
+        assert progress.term_filter.currentData()==term and abs(progress.verticalScrollBar().value()-position)<=2
+        assert core.query('list',type='feedback')['total']==2
+        assert core.query('list',type='task')['total']==2
+        assert core.query('state')['revision']==before['revision']+4+int(agent)
+        if agent:
+            server=create_server(core.root,client=core)
+            read=asyncio.run(server.call_tool('begin_context',{'view':'daily_review','params':{'date':day}}))
+            items=read.structured_content['result']['items']
+            assert [i['target_id'] for i in items]==[a['id'],b['id']]
+            assert items[0]['result']=='incomplete' and items[0]['due_time']=='18:00'
+            assert items[1]['result'] is None
+        else:
+            assert core.query('jobs')['total']==0
+    finally:
+        for dialog in list(window.dialogs):dialog.close()
+        window.close()
+        wait(app_v2,lambda:not window.bridge.workers_running())
+        window.deleteLater()
+        app_v2.processEvents()
 
 
 def test_plan_board_click_preview_move_and_undo(app_v2,shell,tmp_path):
@@ -1306,7 +1406,7 @@ def test_habits_guide_and_chart_preferences_apply_through_real_service(app_v2, s
                 if page._layout_pending or page._relayout_active or page._layout_timer.isActive():
                     return False
                 body = page.widget()
-                heading = next(label for label in page.findChildren(QLabel) if label.text() == '本周固定日程')
+                heading = next(label for label in page.findChildren(QLabel) if label.text() == '本周进度与固定日程')
                 return max(card.mapTo(body, QPoint(0, 0)).y() + card.height() for card in page.metric_cards) <= heading.mapTo(body, QPoint(0, 0)).y()
             wait(app_v2, chart_layout_ready)
             assert page.horizontalScrollBar().maximum() == 0

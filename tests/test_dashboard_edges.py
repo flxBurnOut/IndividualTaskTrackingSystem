@@ -78,7 +78,9 @@ def test_dashboard_long_owner_warning_and_event_text_survives_resize(app, font_s
         for width in (1400, 650, 1400):
             page.resize(width, 900)
             labels = [label for label in page.findChildren(QLabel) if label.wordWrap() and label.text()]
-            settle_today_layout(app, lambda: all(label.height() >= label.heightForWidth(label.width()) - 1
+            settle_today_layout(app, lambda: not page._layout_pending and not page._layout_timer.isActive()
+                                and page.widget().height()>=page.body.totalHeightForWidth(page.widget().width())
+                                and all(label.height() >= label.heightForWidth(label.width()) - 1
                                                   for label in labels if label.isVisible()))
             assert page.horizontalScrollBar().maximum() == 0
             for label in labels:
@@ -87,7 +89,12 @@ def test_dashboard_long_owner_warning_and_event_text_survives_resize(app, font_s
                     ancestor = label.parentWidget()
                     while ancestor is not None:
                         region = QRect(label.mapTo(ancestor, QPoint()), label.size())
-                        assert ancestor.rect().contains(region), (label.text(), ancestor.objectName(), ancestor.rect(), region)
+                        if not ancestor.rect().contains(region):
+                            panels={'body':page.widget(),'grid':page.details_panel,'owners':page.owner_section,
+                                    'attention':page.attention_section,'past':page.past_box}
+                            pytest.fail(str((width,label.text()[:30],region,
+                                {k:(w is ancestor,w.geometry(),w.minimumSizeHint().height(),
+                                    w.layout().totalHeightForWidth(w.width())) for k,w in panels.items()})))
                         if ancestor is page.widget(): break
                         ancestor = ancestor.parentWidget()
             owner_labels = [label for label in page.owner_section.findChildren(QLabel) if label.text() == title]

@@ -562,7 +562,7 @@ def test_dashboard_charts_restyle_locally_and_do_not_label_all_open_tasks_as_fai
         assert page.charts['tasks'].ring.total==5 and page.charts['tasks'].ring.values['incomplete']==0
         assert '待办（含待反馈）' in page.charts['tasks'].legend.text()
         assert '待办不等于失败' in page.charts['tasks'].denominator.text()
-        next(b for b in page.findChildren(QPushButton) if b.accessibleName()=='设置任务概况图表样式').click()
+        next(b for b in page.findChildren(QPushButton) if b.accessibleName()=='设置全部有效任务图表样式').click()
         assert requested==['dashboard_tasks_style']
     finally:page.close()
 

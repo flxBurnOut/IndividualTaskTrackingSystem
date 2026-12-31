@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
                 ('library','全部任务',lambda:self.navigate('tasks')),
                 ('week','每周课表',lambda:self.open_timetable(self.plan_page.day.date().toString('yyyy-MM-dd'))),
                 ('projects','项目与课程',self.open_project),
-                ('weekly','每周回顾',lambda:self.open_review(self.today_page.date_iso(),'weekly')),
+                ('weekly','每周回顾',lambda:self.open_review(self.dashboard_page.day or self.today_page.date_iso(),'weekly')),
                 ('back','返回',self.return_to_main)]:
             button=make_button(label,lambda _checked=False,action=callback:action())
             button.setObjectName('QuietButton')
@@ -377,6 +377,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.open_plan, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved, on_timetable=self.open_timetable, on_habits=self.open_habits)
         install_calendar(self.today_page.date)
+        self.today_page.on_owner=self.open_owner
         self.today_page.error.connect(self.show_error)
         self.today_page.review_attention.connect(self.review_attention_changed)
         self.tasks_page = TasksPage(self.bridge, self, on_task=self.open_task, on_edit=self.edit_entity, on_changed=self.saved, on_plan=self.manual_plan)
@@ -390,6 +391,7 @@ class MainWindow(QMainWindow):
         self.review_page.tabs.currentChanged.connect(self.review_section_changed)
         self.dashboard_page = DashboardPage(self.bridge, self, on_today=self.open_today, on_timetable=self.open_timetable, on_projects=self.open_project, on_task=self.open_task)
         self.dashboard_page.error.connect(self.show_error)
+        self.dashboard_page.on_all_tasks=self.open_all_tasks
         self.dashboard_page.review_attention.connect(self.review_attention_changed)
         for page in (self.dashboard_page, self.review_page):
             page.chart_settings_requested.connect(lambda key: self.open_settings(page='显示', chart_key=key))
@@ -701,14 +703,37 @@ class MainWindow(QMainWindow):
         self.navigate('today')
         self.today_page.set_date(date)
 
+    def open_all_tasks(self):
+        self.navigate('tasks')
+        self.tasks_page.reset_filters()
+        self.tasks_page.choose_group('all')
+        self.tasks_page.open_library()
+
+    def open_owner(self,identifier):
+        scopes=self.workspace_page.period_filter
+        scopes.setCurrentIndex(scopes.findData('all'))
+        self.open_project(identifier)
+
     def open_project(self, identifier=None):
+        if self.section=='dashboard':
+            self.dashboard_page.restore_scroll=self.dashboard_page.verticalScrollBar().value()
+            scopes=self.workspace_page.period_filter
+            index=scopes.findData(self.dashboard_page.term_filter.currentData())
+            if index>=0:scopes.setCurrentIndex(index)
         self.navigate('projects')
         if identifier:
-            self.bridge.query('get',lambda r:self.workspace_page.open_object(r['entity']),self.show_error,id=identifier)
+            generation=self.workspace_page.generation
+            def loaded(result):
+                if self.section=='projects' and generation==self.workspace_page.generation:
+                    self.workspace_page.open_object(result['entity'])
+            self.bridge.query('get',loaded,self.show_error,id=identifier)
 
     def open_task(self, identifier):
         def loaded(result):
-            dialog = TaskDetailDialog(self.bridge, result["entity"], self, self.edit_entity, on_saved=self.saved, business_date=self.today_page.date_iso() if self.section == "today" else None, assistants_visible=self._assistants_visible)
+            day=(self.today_page.date_iso() if self.section=='today' else
+                 self.plan_page.day.date().toString('yyyy-MM-dd') if self.section=='plan'
+                 else self._calendar_day.toString('yyyy-MM-dd'))
+            dialog = TaskDetailDialog(self.bridge, result["entity"], self, self.edit_entity, on_saved=self.saved, business_date=day, assistants_visible=self._assistants_visible)
             self.dialogs.add(dialog)
             dialog.finished.connect(lambda _: self.dialogs.discard(dialog))
             dialog.open()

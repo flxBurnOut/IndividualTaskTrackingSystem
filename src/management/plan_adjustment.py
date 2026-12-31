@@ -143,6 +143,8 @@ def adjust(core,c,p,rid=None):
     if p.get('token')!=token:
         raise BusinessError('plan_conflict','计划或相关记录已变化，请重新预览两天的负荷。')
     for info,draft in zip(changes,drafts):
+        draft['data']['adjustment']={'from':source,'to':dest,'target_id':key,'request_id':rid,
+                                     'source':'adjust_plan'}
         info['current']=identity(core._create(c,draft,rid))
     return result
 
@@ -180,3 +182,30 @@ def undo(core,c,p,rid):
         if identity(reviews._latest_plan(core,c,info['date']))!=info['previous']:
             raise BusinessError('undo_conflict','计划历史已变化，撤销已取消。')
     return {'undone':original,'task':result['task'],'dates':[r['date'] for r,_ in pending]}
+
+
+def history(core,c,day,plan):
+    """Follow the active plan chain, never infer old moves from missing items."""
+    if not plan:return None
+    seen=set()
+    rows=[]
+    current=core.store.get(c,plan['id'])
+    while current['id'] not in seen:
+        seen.add(current['id'])
+        data=current['data']
+        prior=data.get('supersedes_id')
+        if not prior:break
+        previous=core.store.get(c,prior)
+        if previous['type']!='plan' or previous['data'].get('date')!=day:break
+        if data.get('adjustment'):
+            rows.append((data['adjustment'],previous))
+        current=previous
+    if not rows:return None
+    first=rows[-1][1]
+    original={b['target_id'] for b in first['data']['blocks'] if core.store.get(c,b['target_id'])['type']!='event'}
+    remaining={b['target_id'] for b in blocks(core.store.get(c,plan['id']))}
+    moved={r['target_id'] for r,_ in rows if r['from']==day and r['to']!=day}-remaining
+    facts=reviews._completion_feedback(core,c,day,day,{(day,k) for k in original})
+    done=sum(f['data']['dimensions']['completion']=='done' for f in facts.values())
+    return {'original_plan_id':first['id'],'original_count':len(original),'original_done':done,
+            'moved_out':len(moved),'adjustments':len(rows)}

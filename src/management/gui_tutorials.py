@@ -166,7 +166,7 @@ def _settings_tutorials(dialog, manager):
     tours = {
         '显示': ('display', lambda: [
             TourStep(dialog.theme_picker, '选适合自己的显示方式', '明暗模式与强调色可以分别选择，下方提供外观预览；也可以调整字体和字号。'),
-            TourStep(lambda: dialog.chart_pickers.get(dialog._chart_preview_key, dialog.weekly_chart_style), '每处图表单独选择', '每个下拉框对应一个位置，选择后会显示虚构预览。总览、反馈和每周回顾可分别设置；保存不会改变业务数据。'),
+            TourStep(lambda: dialog.chart_pickers.get(dialog._chart_preview_key, dialog.weekly_chart_style), '每处图表单独选择', '每个下拉框对应一个位置，选择后会显示虚构预览。进度、反馈和每周回顾可分别设置；保存不会改变业务数据。'),
             TourStep(dialog.chart_save, '保存后应用显示偏好', '明暗、强调色、字号和各处图表形式在保存后应用到已经打开的窗口。'),
         ]),
         '课表': ('timetable', lambda: [

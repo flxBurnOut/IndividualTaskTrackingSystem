@@ -161,7 +161,9 @@ def task_workload(items):
 def query_daily(core, c, p):
     continuations=[]
     result=_daily(core,c,_date(p['date']),continuations=continuations)
+    from .plan_adjustment import history
     return {**result,'timezone':core.store.meta(c,'settings')['timezone'],'continuations':continuations,
+            'adjustment_history':history(core,c,result['date'],result['plan']),
             'workload':task_workload(result['items'])}
 
 
@@ -217,6 +219,7 @@ def query_weekly(core, c, p):
         daily = _daily(core, c, day, plan=plans.get(day), plan_loaded=True, feedback=feedback)
         counts = daily['summary']
         days.append({'date': day, 'has_plan': daily['has_plan'], 'can_review':daily['can_review'], 'has_fixed_schedule':daily['has_fixed_schedule'], 'summary': counts,
+                     'workload':task_workload(daily['items']),
                      'historical_import':daily.get('historical_import',False),
                      'needs_codex': daily['needs_codex'], 'plan_id': daily['plan']['id'] if daily['plan'] else None})
         total['days_with_plan' if daily['has_plan'] else 'days_without_plan'] += 1

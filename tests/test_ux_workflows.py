@@ -350,14 +350,21 @@ def notice_candidate(core,task,*,sourced=True):
     from management.session_coordinator import complete_candidate
     text='合成课程通知：截止时间改为 18:00。'
     source_ids=[]
+    import asyncio,re
     if sourced:
         notice=cmd(core,'add_source',{'kind':'notice','title':'课程通知','text':text})['result']['entity']
         source_ids.append(notice['id'])
+        from management.mcp_server import create_server
+        server=create_server(core.root,client=core)
+        answer=asyncio.run(server.call_tool('query_business',{'name':'source_content','params':{'id':notice['id']}}))
+        assert not answer.is_error and not answer.structured_content['next_offset']
+        text=answer.structured_content['text']
+    new_time=re.search(r'\d\d:\d\d',text).group()
     cmd(core,'settings',{'settings':{'ai':{'enabled':True}}})
     sent=cmd(core,'send_message',{'text':'核对这份合成通知','scope':{'kind':'general'}})['result']
     proposal={'summary':'核对报告截止时间','sources':['课程通知']+source_ids,'unknowns':[],
               'actions':[{'command':'update','reason':text,'payload':{
-                  'id':task['id'],'version':task['version'],'patch':{'data':{'due_time':'18:00','source_text':text}}}}]}
+                  'id':task['id'],'version':task['version'],'patch':{'data':{'due_time':new_time,'source_text':text}}}}]}
     with core.store.connect() as c:
         job=core._job(c,sent['job']['id'])
         complete_candidate(core,c,job,proposal)
