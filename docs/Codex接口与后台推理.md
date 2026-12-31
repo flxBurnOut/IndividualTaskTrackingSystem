@@ -93,18 +93,34 @@ args = ['--mcp', '--data-dir', 'C:\Data\PersonalManagement']
 
 新轮次先调用 `begin_context`。受管事项禁止通过直接写工具、采用候选或另建 AI 作业绕过当前工作流；普通对话不需要为了完成自身推理再调用 `send_message` 或启动另一模型。
 
-标准工具包括：
+### 工具怎么选
+
+1.9.1 的 Codex 默认清单有 25 项。通用连接有 23 项，少了受管事项的开始和提交。用户直接说出目的即可，下面的工具由助手按需选择。此处只统计个人事务管理提供的接口。
 
 | 用途 | 入口 |
 | --- | --- |
-| 状态、能力、字段和对象 | `begin_context`、`query_business`、`list_entities`、`get_entity` |
-| 按需读取与长资料 | `prepare_context`、`query_context`、`read_context_item`、`next_context_step` |
-| 检查点与证据刷新 | `checkpoint_context`、`operation_status`、`refresh_context` |
-| 创建、修改与事实反馈 | `create_entity`、`update_entity`、`record_feedback` |
-| 单日计划 | `planning_context`、`save_plan`；完整命令用 `execute_command(create_plan/revise_plan)` |
-| 复盘、资料、课表、规则等 | `query_business` 和 `execute_command`，按当前 capabilities 的白名单 |
-| 受管候选 | `begin_discussion`、`validate_candidate`、`submit_candidate` |
-| 不确定写入核对 | `recover_receipt` |
+| 开始一轮 | `begin_context` 核对归属与版本，普通对话可同时取一份视图 |
+| 查业务记录 | `query_business` 查对象、计划、反馈、可用能力等。`read_business_page` 按原游标续读大结果 |
+| 创建或更正 | `create_entity` 新增，`update_entity` 按当前版本修改，`record_feedback` 记录用户明确报告的维度 |
+| 安排和其他操作 | `save_plan` 保存新计划，`execute_command` 处理改期、复盘、清单、课表等已注册命令 |
+| 原件与回执 | `refile_source` 在归属目录内调整原件位置，`recover_receipt` 按原请求编号核对断线时的结果 |
+| 准备复杂任务 | `prepare_context` 建立或恢复操作，`query_context` 分页查集合，`read_context_item` 读单项详情，`read_context_batch` 合并多项读取 |
+| 分段分析资料 | `read_material_batch` 批量取文本和图片，`read_material` 精确取一段，`next_context_step` 取下一项待处理材料 |
+| 保存分析进度 | `checkpoint_context_batch` 批量保存分析结果，`checkpoint_context` 保存单项或短摘要 |
+| 继续上次分析 | `operation_status` 查看覆盖、进度及下一步，`refresh_context` 刷新过期依据 |
+| 检查方案 | `describe_action` 按命令加载字段与专用规则，`validate_candidate` 检查版本、依赖和证据 |
+| 受管事项 | `begin_discussion` 开始当前用户回合，`submit_candidate` 把方案交回软件核对 |
+
+普通对话查单项可以在 `begin_context` 传 `view="get"`、`params={"id":"记录编号"}`，读取返回的 `result`、`epoch`、`revision`。还支持 `list`、`dashboard`、`daily_review`、`task_pool`、`receipt`、`state` 和 `prepare_context`。使用 `state` 时状态直接在顶层。未传 `view` 时仍返回通用上下文索引。受管事项优先按真实身份路由，不执行附带的普通查询。
+
+原有 8 个名称仍接受调用。依赖完整声明来生成或校验调用的客户端可在 `--mcp` 启动参数中追加 `--mcp-full-tools`。完整清单仍受会话归属、客户端类型与命令权限约束。
+
+| 兼容名称 | 默认入口 |
+| --- | --- |
+| `list_entities`、`get_entity`、`review_period` | `query_business` 的 `list`、`get`、`review` |
+| `planning_context` | `prepare_context` 并指定 `scope.kind=daily_plan` 和日期 |
+| `create_checkin`、`respond_checkin`、`save_review` | `execute_command` 调用同名命令，业务参数放在 `payload`，写入保护字段放在顶层 |
+| `context_coverage` | `operation_status` 同时返回进度和覆盖 |
 
 核心计划字段 `minutes` 要求整数；使用通用命令时遵循核心 schema，不以工具包装层的宽泛数值类型替代业务校验。已有计划应先读取原版本，再使用修改计划入口保留历史，不盲目重复创建同日计划。
 

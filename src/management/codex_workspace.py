@@ -154,7 +154,9 @@ def _managed_document(text: str) -> bool:
 
 def _agents_text(previous: str, template: str) -> str:
     legacy = template.replace(_NEW_CONNECTION, _OLD_CONNECTION)
-    known_previous = {'5d29dfb95d44e3c48f962e99e0c0503328533a36223bea32cbd58f3a8338548d',
+    known_previous = {'54d8a005224f953daa1382bdfe6d7965b4707759d5ca8e8bfeee2043602743cc',
+                      '62155f48fe636f49e115a85f2b7e9429d12f15ad8e1fdf495417b7ec5781b418',
+                      '5d29dfb95d44e3c48f962e99e0c0503328533a36223bea32cbd58f3a8338548d',
                       '4de008f87872d963e6c4d22cfd4fbcfb81537bafe33a90e37643013081a4711e',
                       'bf9583ecb6e6a50e7a1bf1904f862928c0c7b5e00baef0327af71d166c81245b'}
     if previous and not _managed_document(previous) and _normalized(previous) not in {template, legacy} and _digest(previous) not in known_previous:

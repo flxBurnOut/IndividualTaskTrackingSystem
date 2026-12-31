@@ -29,7 +29,21 @@ class RoutedMCPServer(MCPServer):
             metadata = None  # Direct local call without transport context.
         token = self.request_metadata.set(metadata)
         try:
-            return await super().call_tool(name, arguments, context)
+            reply = await super().call_tool(name, arguments, context)
+            # SDK text fallback mirrors structured JSON. Retain both representations
+            # for legacy clients, and leave errors, images and custom text untouched.
+            value = getattr(reply,'structured_content',None)
+            if (value is not None and not reply.is_error and len(reply.content)==1
+                    and reply.content[0].type=='text'):
+                block = reply.content[0]
+                try:
+                    if json.loads(block.text)==value:
+                        compact=json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+                        if len(compact)<len(block.text):
+                            reply=reply.model_copy(update={'content':[block.model_copy(update={'text':compact})]})
+                except (ValueError,TypeError,RecursionError):
+                    pass
+            return reply
         finally:
             self.request_metadata.reset(token)
 

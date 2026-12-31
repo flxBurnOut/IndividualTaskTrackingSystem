@@ -46,6 +46,141 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def test_discovery_budget_and_compatibility_across_profiles(tmp_path):
+    from management.mcp_server import COMPATIBILITY,TOOL_HINTS
+    from management.assistant_guidance import workspace_instructions, MCP_INSTRUCTIONS
+    from pathlib import Path
+    def size(value):
+        return len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode())
+    template=Path(__file__).parents[1]/'src/management/builtin_skills/codex-workspace/AGENTS.md'
+    assert len(workspace_instructions()) <= 26137*.5
+    assert len((workspace_instructions()+MCP_INSTRUCTIONS+template.read_text('utf-8')).encode()) <= 37630*.5
+    async def scenario():
+        for profile in ('codex','antigravity','generic'):
+            def server(full):
+                return create_server(tmp_path,client=MemoryClient(),client_profile=profile,full_catalog=full)
+            compact=server(False)
+            listed={t.name:t for t in await compact.list_tools()}
+            full={t.name:t for t in await server(True).list_tools()}
+            assert set(full)-set(listed)==set(COMPATIBILITY)
+            assert set(listed)==set(TOOL_HINTS)-({'begin_discussion','submit_candidate'} if profile!='codex' else set())
+            for name,tool in listed.items():
+                old=full[name]
+                assert old.annotations==tool.annotations and old.output_schema==tool.output_schema
+                assert old.input_schema.get('required')==tool.input_schema.get('required')
+                assert old.input_schema['properties'].keys()==tool.input_schema['properties'].keys()
+            if profile=='codex':
+                rows=[t.model_dump(by_alias=True,exclude_none=True,mode='json') for t in listed.values()]
+                assert size(rows)<=36563*.6
+                assert size([{k:r[k] for k in ('name','description','inputSchema')} for r in rows])<=30628*.6
+            async with MCPClient(compact) as client:
+                old=await client.call_tool('list_entities',{'type':'task'})
+                assert not old.is_error and json.loads(old.content[0].text)==old.structured_content
+                rejected=await client.call_tool('respond_checkin',{'id':'missing-guards'})
+                assert rejected.is_error
+                for args in ({'view':'execute_command'},{'view':'prepare_context','params':{'goal':'x','job_id':'y'}},
+                             {'view':'state','params':{'name':'settings'}}):
+                    assert (await client.call_tool('begin_context',args)).is_error
+    run(scenario())
+
+
+def test_specialized_help_is_versioned_and_loaded_for_the_selected_action(tmp_path):
+    from management.core import Core
+    from management.assistant_guidance import workspace_instructions
+    from test_context_service import open_context
+    core=Core(tmp_path)
+    op=open_context(core)['operation_id']
+    def describe(command):
+        page=core.query('describe_action',operation_id=op,command=command)
+        assert page['version'] and page['next_offset'] is None
+        return json.loads(page['json_fragment'])
+    assert 'timetable_row_key' not in workspace_instructions()
+    assert 'timetable_row_key' in describe('apply_timetable')['guidance']
+    assert 'teaching_weeks' in describe('apply_timetable')['payload_help']
+    assert 'correction_reason' in describe('record_recovery_progress')['guidance']
+    assert 'timetable_row_key' not in describe('create')['guidance']
+    assert 'acknowledge_anchor_change' in describe('set_recurring_rule')['guidance']
+
+
+def test_agent_round_trips(tmp_path,record_testsuite_property):
+    """Matched local MCP scenarios. Timing is diagnostic, never a pass/fail threshold."""
+    from statistics import median
+    from management.core import Core
+    from test_context_service import command
+    from test_context_materials import source
+    from test_mcp_routing import Business,THREAD_A
+    core=Core(tmp_path/'data')
+    task=command(core,'create',{'type':'task','title':'Synthetic task'})['entity']
+    path=tmp_path/'sample.txt'
+    path.write_text('Synthetic source evidence.','utf-8')
+    asset=source(core,path)
+    day='2030-01-07'
+    def size(value):
+        return len(json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf-8'))
+    async def scenario():
+        server=create_server(tmp_path,client=core)
+        managed=create_server(tmp_path,client=Business())
+        async with MCPClient(server) as client, MCPClient(managed) as bound:
+            tools=(await client.list_tools()).tools
+            fast='view' in next(t for t in tools if t.name=='begin_context').input_schema['properties']
+            for case in ('lookup','update','plan','material','managed'):
+                measurements=[]
+                for trial in range(4):
+                    start=time.perf_counter()
+                    calls=[]
+                    async def read(tool,**args):
+                        if case=='managed':
+                            reply=await bound.session.call_tool(tool,args,meta={'threadId':THREAD_A})
+                        else:
+                            reply=await client.call_tool(tool,args)
+                        assert not reply.is_error,reply.content
+                        value=reply.structured_content or json.loads(reply.content[0].text)
+                        calls.append((size(value),time.perf_counter()-start))
+                        return value
+                    if case=='managed':
+                        assert (await read('begin_context'))['managed']
+                        job=await read('begin_discussion',text='Synthetic request',request_id=f'request-{trial}')
+                        first=len(calls)
+                        sent=await read('submit_candidate',job_id=job['job_id'],generation=job['generation'],
+                            proposal={'summary':'Test','actions':[],'unknowns':[],'sources':[]})
+                        assert sent['action']=='submit'
+                    elif case in ('lookup','update'):
+                        params={'id':task['id']}
+                        state=await read('begin_context',**({'view':'get','params':params} if fast else {}))
+                        value=state['result'] if fast else await read('query_business',name='get',params=params)
+                        assert value['entity']['id']==task['id']
+                        first=len(calls)
+                        if case=='update':
+                            title=f'Synthetic revision {trial}'
+                            saved=await read('update_entity',id=task['id'],version=value['entity']['version'],
+                                patch={'title':title},request_id=f'synthetic-edit-{trial}',epoch=state['epoch'],expected_revision=state['revision'])
+                            assert saved['result']['entity']['title']==title
+                            check=await read('query_business',name='get',params=params)
+                            assert check['entity']['title']==title
+                    else:
+                        params=({'goal':'Plan','scope':{'kind':'daily_plan','date':day}} if case=='plan' else
+                                {'goal':'Read','source_ids':[asset['id']]})
+                        state=await read('begin_context',**({'view':'prepare_context','params':params} if fast else {}))
+                        ctx=state['result'] if fast else await read('prepare_context',**params)
+                        op=ctx['operation_id']
+                        if case=='plan':
+                            batch=await read('read_context_batch',operation_id=op,requests=[
+                                {'collection':key} for key in ('events','rules','deadlines','tasks')])
+                            assert batch['requests_complete']
+                            first=len(calls)
+                        else:
+                            batch=await read('read_material_batch',operation_id=op)
+                            assert 'Synthetic source evidence' in str(batch['items'])
+                            first=len(calls)
+                            await read('checkpoint_context_batch',operation_id=op,items=[{
+                                'step_key':row['step_key'],'delivery_token':row['delivery_token'],'result':{}
+                            } for row in batch['items']])
+                    if trial:
+                        measurements.append([len(calls),sum(pair[0] for pair in calls),calls[first-1][1]*1000,calls[-1][1]*1000])
+                record_testsuite_property(case,json.dumps([round(median(series),2) for series in zip(*measurements)]))
+    run(scenario())
+
+
 def test_mcp_typed_tools_real_sdk_and_no_recursive_ai(tmp_path, monkeypatch):
     monkeypatch.setattr(ai, "generate", lambda *a, **k: pytest.fail("ordinary MCP operation started AI"))
     business = MemoryClient()

@@ -228,7 +228,11 @@ def envelope(core,c,op):
         'readers':sorted(QUERY_NAMES-{'prepare_context'}),'page_bytes':PAGE_BYTES,
         'coverage':'Indexes only; no record body or material has been read by the model.',
         'stage':op['stage'],'checkpoint':op['checkpoint'],'read_mode':op['read_mode'],'phase':op['phase'],
-        'instructions':'先查询与目标相关的记录，按 next_cursor 继续；详情用 read_context_item。计划必须核对完整 deadlines、rules、events 和当前计划；入选事项的 dependencies 入口提供前置、后置及实际完成状态，须完整读取。资料优先 read_material_batch 并 checkpoint_context_batch；详情与集合可用 read_context_batch。逐项保留来源和续读位置，检查点不修改业务。',
+        'instructions':('按 next_cursor 读完相关集合，逐项保留版本与续读位置。'
+            + ('核对全部 deadlines、rules、events、当前计划和每项 dependencies。'
+               if op['scope'].get('kind')=='daily_plan' else '')
+            + ('资料用 read_material_batch，逐项分析后 checkpoint_context_batch。'
+               if op['scope'].get('analyze_materials') else '')),
         **continuation_state(op)}
     if size(result)>ENVELOPE_BYTES: raise BusinessError('context_envelope','上下文索引扩展过大，请检查已注册集合。')
     return result
@@ -794,9 +798,11 @@ def _handle(core,name,p):
                     result=_charge(c,op,refresh(core,c,op,bool(p.get('include_new_sources'))))
                 elif name=='describe_action':
                     from .ai_commands import CANDIDATE_COMMANDS
+                    from .assistant_guidance import action_guidance
                     command=p.get('command')
                     if command not in CANDIDATE_COMMANDS: raise BusinessError('proposal_scope','该操作未开放。')
                     value={'command':command,'types':core.types(c).get(p.get('type'),{}),
+                           **action_guidance(command),
                            'contract':'Use command/reason/payload_json in submit_candidate; Core validates all actions.'}
                     offset=p.get('offset',0);version=digest(value);encoded=encode(value)
                     if type(offset) is not int or not 0<=offset<=len(encoded):raise BusinessError('context_cursor','操作说明位置无效。')

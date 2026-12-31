@@ -165,18 +165,80 @@ def _capabilities_page(value: dict[str, Any], params: dict[str, Any]) -> dict[st
         end -= 1
 
 
-def create_server(data_dir: str | Path, *, client: Any = None, client_profile: str = 'codex') -> MCPServer:
+# These remain registered for saved clients. Only discovery is consolidated.
+COMPATIBILITY = {
+    'list_entities':'query_business(list)', 'get_entity':'query_business(get)',
+    'review_period':'query_business(review)', 'planning_context':'prepare_context(scope.kind=daily_plan)',
+    'create_checkin':'execute_command(create_checkin)', 'respond_checkin':'execute_command(respond_checkin)',
+    'save_review':'execute_command(save_review)', 'context_coverage':'operation_status',
+}
+
+TOOL_HINTS = {
+    'begin_context':'First each turn. Check binding. For ordinary chats pass view + params for a one-call read. Managed: begin_discussion instead.',
+    'query_business':'Read list/get/review/daily_review/library_destinations etc. capabilities lists names and paged details. Follow next_offset or continuation.',
+    'read_business_page':'Follow exact continuation. Join json_fragment in offset order, same version. Then follow business paging. Up to 65536 bytes.',
+    'recover_receipt':'After uncertain writes look up the original request_id. Follow continuation before deciding to retry.',
+    'create_entity':'Create a new object after checking duplicates and type fields. Use a stable request_id.',
+    'update_entity':'Patch authorized fields with current id/version from get. For parent changes use move.',
+    'record_feedback':'Save only explicitly reported dimensions with source text. A plan is not evidence.',
+    'save_plan':'Create a day plan after checking constraints. For existing plans use execute_command(revise_plan).',
+    'refile_source':'Move an original. First read library_destinations(id). Use owner-relative / paths. Check result.library and archive_cleanup.',
+    'execute_command':'Ordinary authorized writes from capabilities, including checkins/reviews. Same request_id and content on retry. No scripts. Confirm scope for destructive actions.',
+    'begin_discussion':'Managed only. Send exact current user text and a stable request_id. Use returned job, generation and allowed_commands.',
+    'submit_candidate':'Managed only. Submit validated summary, unknowns, sources and actions for review. Does not apply changes.',
+    'prepare_context':'Open or resume indexes for a goal. For planning use scope={kind:daily_plan,date}. Follow mode and next_action.',
+    'query_context':'Page one collection with next_cursor. Filters: type/status/search/parent_id/date_from/date_to. Merge facts with view=facts.',
+    'read_context_item':'Read an id, @goal/@skill/@schedule/@daily_review or dependencies:<id>. Continue next_offset with version, then parse joined JSON.',
+    'next_context_step':'Next outstanding material step with evidence and token. Acknowledge only after analysis.',
+    'read_material':'Read a specific source chunk or historical job. Prefer read_material_batch for sequential work.',
+    'checkpoint_context':'Save one analyzed result or a summary. Echo delivery_token. Follow mode/next_action. Summary limit 4000 JSON bytes.',
+    'read_material_batch':'Read up to 32 evidence units and 4 images. Analyze all, checkpoint each token, continue until all_steps_processed.',
+    'checkpoint_context_batch':'Atomic batch of {step_key,delivery_token,result,expected_fingerprint?}. Same payload on retry. Omit summary to retain it.',
+    'read_context_batch':'Up to 32 {id,offset?,version?} or {collection,filters?,cursor?,limit?,view?}. Continue each inner page AND next_request_index.',
+    'operation_status':'Restore progress and coverage for the original operation. Follow mode and next_action.',
+    'refresh_context':'Refresh stale evidence in place. Include new sources only if authorized.',
+    'describe_action':'Read on-demand rules and payload fields for a candidate command. Join pages with version.',
+    'validate_candidate':'Check proposal against current versions, evidence, dependencies and permissions without applying it.',
+}
+
+
+def _schema(value):
+    """Remove generated labels, preserving fields literally named title, validators and defaults."""
+    if isinstance(value,list):
+        return [_schema(item) for item in value]
+    if not isinstance(value,dict):
+        return value
+    return {key:_schema(item) for key,item in value.items()
+            if not (key=='title' and isinstance(item,str))}
+
+
+class BusinessMCPServer(RoutedMCPServer):
+    full_catalog = False
+
+    async def list_tools(self):
+        # Leave the SDK's registered argument/result validators and annotations intact.
+        if self.full_catalog:
+            return await super().list_tools()
+        return [tool.model_copy(update={'description':TOOL_HINTS.get(tool.name,tool.description),
+                                       'input_schema':_schema(tool.input_schema)})
+                for tool in await super().list_tools() if tool.name not in COMPATIBILITY]
+
+
+def create_server(data_dir: str | Path, *, client: Any = None, client_profile: str = 'codex',
+                  full_catalog: bool = False) -> MCPServer:
     if client_profile not in {'codex', 'antigravity', 'generic'}:
         raise ValueError('Unknown MCP client profile')
     instructions = INSTRUCTIONS
     if client_profile != 'codex':
+        from .assistant_guidance import FIXED_SCHEDULE_REVIEW
         instructions = INSTRUCTIONS.split('如果当前会话关联软件事项')[0] + (
             '此连接仅提供通用 MCP 业务操作，不支持受管会话绑定、候选回传或主动派发助手。'
-            '不要假设其他助手的会话身份或配置适用于本连接。')
+            '不要假设其他助手的会话身份或配置适用于本连接。\n'+FIXED_SCHEDULE_REVIEW)
     if client is None:
         from .client import Client
         client = Client(data_dir, entrance='mcp', mcp_client=client_profile)
-    server = RoutedMCPServer("personal-management", title=APP_NAME, version=__version__, instructions=instructions, log_level="WARNING")
+    server = BusinessMCPServer("personal-management", title=APP_NAME, version=__version__, instructions=instructions, log_level="WARNING")
+    server.full_catalog = full_catalog
     routing = DiscussionRouting(server, client, provider=client_profile)
 
     def raw_capabilities() -> dict[str, Any]:
@@ -221,7 +283,9 @@ def create_server(data_dir: str | Path, *, client: Any = None, client_profile: s
             raise
 
     @server.tool(annotations=READ, structured_output=True)
-    def begin_context(business_date: str | None = None) -> dict[str, Any]:
+    def begin_context(business_date: str | None = None,
+                      view: Literal['state','get','list','daily_review','dashboard','task_pool','receipt','prepare_context'] | None = None,
+                      params: dict[str,Any] | None = None) -> dict[str, Any]:
         """Start or resume any conversation using durable current state and capabilities.
 
         Optionally return today's data for an explicit ISO business date. Pending
@@ -230,11 +294,29 @@ def create_server(data_dir: str | Path, *, client: Any = None, client_profile: s
         """
         if routing.is_managed():
             return routing.request('query', name='begin_context', params={'business_date': business_date})
+        if (view and business_date is not None) or (params and view in (None,'state')):
+            raise _capability_error('context_parameters','请单独指定 business_date 或使用 view 及对应 params。')
         state=query('state')
+        if state.get('managed'):
+            return state
+        connection={'client_profile':client_profile,'managed_discussions':client_profile=='codex'}
+        if view:
+            if view=='state':
+                return {**state,'connection':connection}
+            args=params or {}
+            if view=='prepare_context':
+                if (set(args)-{'goal','scope','source_ids','read_mode'} or not isinstance(args.get('goal'),str)
+                        or not isinstance(args.get('scope',{}),dict) or not isinstance(args.get('source_ids',[]),list)
+                        or not all(isinstance(i,str) for i in args.get('source_ids',[]))
+                        or args.get('read_mode','resumable') not in ('single','resumable')):
+                    raise _capability_error('context_parameters','请提供 goal、可选的 scope、source_ids 与 read_mode。')
+            result=query(view,**args)
+            if result.get('managed'):
+                return result
+            return {'epoch':state['epoch'],'revision':state['revision'],'connection':connection,
+                    'view':view,'result':result}
         envelope=query('prepare_context',read_mode='single',goal='读取当前个人事务',scope={'kind':'general',**({'date':business_date} if business_date else {})})
-        return {**state,'context':envelope,'instructions':instructions,
-                'connection':{'client_profile':client_profile,'managed_discussions':client_profile=='codex'},
-                'continuity':'先按需读取本次记录和未完成操作；软件与全部对话共用同一业务服务。'}
+        return {**state,'context':envelope,'connection':connection}
 
     @server.tool(annotations=READ, structured_output=True)
     def query_business(name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -488,8 +570,8 @@ def create_server(data_dir: str | Path, *, client: Any = None, client_profile: s
     return server
 
 
-def run(data_dir: str | Path, *, client_profile: str = 'codex') -> None:
-    create_server(data_dir, client_profile=client_profile).run(transport="stdio")
+def run(data_dir: str | Path, *, client_profile: str = 'codex', full_catalog: bool = False) -> None:
+    create_server(data_dir, client_profile=client_profile, full_catalog=full_catalog).run(transport="stdio")
 
 
 def main() -> None:

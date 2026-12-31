@@ -40,7 +40,7 @@ def register_tools(server,query,*,bound=False):
     def material(operation_id,source_id=None,chunk=None,from_job=None):
         result=query('read_material' if chunk is not None or from_job else 'next_context_step',operation_id=operation_id,source_id=source_id,chunk=chunk,from_job=from_job)
         content=result.get('content') or {}
-        blocks=[TextContent(type='text',text=json.dumps(result,ensure_ascii=False))]
+        blocks=[TextContent(type='text',text=json.dumps(result,ensure_ascii=False,separators=(',',':')))]
         if content.get('image_ref'):
             image=query('material_image',operation_id=operation_id,image_ref=content['image_ref'],from_job=result.get('from_job'))
             blocks.append(ImageContent(type='image',mimeType=image['mime_type'],data=image['data']))
@@ -88,7 +88,7 @@ def register_tools(server,query,*,bound=False):
         Continue until all_steps_processed, including extraction_pending batches.
         source_complete applies only to the optional selected source."""
         result=query('read_material_batch',operation_id=operation_id,source_id=source_id,limit=limit,byte_limit=byte_limit,max_images=max_images)
-        blocks=[TextContent(type='text',text=json.dumps(result,ensure_ascii=False))]
+        blocks=[TextContent(type='text',text=json.dumps(result,ensure_ascii=False,separators=(',',':')))]
         for item in result.get('items',[]):
             ref=item.get('content',{}).get('image_ref')
             if ref:

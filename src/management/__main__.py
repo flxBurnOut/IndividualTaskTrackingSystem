@@ -24,6 +24,7 @@ def main():
     parser.add_argument('--tray', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--show-update', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--mcp', action='store_true')
+    parser.add_argument('--mcp-full-tools', action='store_true', help='为需要旧工具声明的客户端列出全部兼容工具')
     parser.add_argument('--mcp-client', choices=['codex', 'antigravity', 'generic'], default='codex',
                         help='MCP 客户端配置；非 Codex 仅提供通用业务工具')
     parser.add_argument('--mcp-config', choices=['codex', 'antigravity', 'generic'], help='输出当前数据空间的 MCP 配置')
@@ -102,7 +103,7 @@ def main():
         return create_server(args.data_dir,args.mcp_discussion,args.discussion_epoch).run(transport='stdio')
     if args.mcp:
         from .mcp_server import run
-        return run(args.data_dir, client_profile=args.mcp_client)
+        return run(args.data_dir, client_profile=args.mcp_client, full_catalog=args.mcp_full_tools)
     if args.diagnose:
         from .client import Client
         print(json.dumps(Client(args.data_dir).query('diagnostics'), ensure_ascii=False, indent=2))

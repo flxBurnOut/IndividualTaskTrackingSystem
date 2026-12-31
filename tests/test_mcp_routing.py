@@ -81,6 +81,20 @@ def test_metadata_routes_begin_candidate_and_context_without_identity_parameters
     assert not any(call[0] in {'query', 'command'} for call in business.calls)
 
 
+def test_combined_read_obeys_binding_and_cannot_select_another_operation(tmp_path):
+    business=Business()
+    async def scenario():
+        async with MCPClient(create_server(tmp_path,client=business)) as client:
+            for view in ('get','prepare_context','dashboard','state'):
+                result=await client.session.call_tool('begin_context',{'view':view,'params':{'id':'unrelated'}},
+                                                      meta={'threadId':THREAD_A})
+                assert not result.is_error and result.structured_content['managed']
+                assert 'result' not in result.structured_content
+                assert business.calls[-1][2]['params']=={'business_date':None}
+            assert all(call[0]=='native-discussion' for call in business.calls)
+    run(scenario)
+
+
 def test_bound_begin_context_never_creates_general_context(tmp_path):
     business = Business()
     async def scenario():
