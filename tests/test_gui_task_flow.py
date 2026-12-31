@@ -63,8 +63,8 @@ def test_today_candidates_show_reason_and_join_exact_selected_day(app):
     try:
         result={'date':'2030-01-07','items':[dict(task(),reason='截止在这一天',reason_code='due_today')],'plan':{'id':'plan','version':4},'total':12,'next_offset':10}
         bridge.deliver('daily_tasks',result)
-        assert '当天候选待办' in texts(page.tasks_box) and '截止在这一天' in texts(page.tasks_box)
-        assert '是否今天处理由你决定' in texts(page.tasks_box)
+        assert '尚未排入当天' in texts(page.tasks_box) and '截止在这一天' in texts(page.tasks_box)
+        assert '加入这天计划' in texts(page.tasks_box) and not bridge.commands
         add=next(w for w in page.tasks_box.findChildren(QPushButton) if w.text()=='加入这天计划');add.click();page.add_task(task(),'2030-01-07',result['plan'])
         assert bridge.commands==[]
         bridge.deliver('task_pool',{'date':'2030-01-07','plan':{'id':'plan','version':4},'epoch':bridge.epoch,'revision':bridge.revision})

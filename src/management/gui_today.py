@@ -556,7 +556,7 @@ class TodayPage(QWidget):
             self.plan_layout.addWidget(self._reading_label(summary_text(groups),'Body'))
         if empty:
             self.plan_layout.addWidget(self._reading_label("这一天还没有安排任务","CardTitle"))
-            self.plan_layout.addWidget(self._reading_label("从已有任务中选择，或打开计划调整时间与顺序。","Quiet"))
+            self.plan_layout.addWidget(self._reading_label("点“加入已有任务”也能找到未填写日期的任务。","Quiet"))
             actions=[make_button('手动添加任务',lambda:self.capture_action.setChecked(True))]
             if self.assistants_visible:actions.append(make_button('请助手给建议',self.request_plan))
             self._compact_actions(self.plan_layout,actions)

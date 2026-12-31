@@ -9,7 +9,7 @@ import time
 import uuid
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
-from PySide6.QtCore import QDate, QTimer, Qt
+from PySide6.QtCore import QDate, QTimer, Qt, QEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit, QLabel, QSpinBox
 from management.client import Client
@@ -47,7 +47,11 @@ def window(app, tmp_path):
         wait(app, lambda: bool(window.type_map) and not window.bridge.callbacks)
         yield window
         window.close()
-        wait(app, lambda: not window.bridge.thread.isRunning())
+        wait(app, lambda: not window.bridge.thread.isRunning() and not window.bridge.mutation_thread.isRunning())
+        # Do not carry closed windows into subsequent palette and layout tests.
+        window.deleteLater()
+        app.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+        app.processEvents()
     finally:
         if process.poll() is None:
             process.terminate()

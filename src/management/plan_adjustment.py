@@ -105,7 +105,6 @@ def adjust(core,c,p,rid=None):
     if key in locked:
         raise BusinessError('plan_history','已经开始或已反馈的任务不可调整。')
     block=after[source].pop(pos)
-    block['target_version']=target['version']
     index=p.get('position',pos if source==dest else len(after[dest]))
     if type(index) is not int or not 0<=index<=len(after[dest]):
         raise BusinessError('validation','目标位置已变化，请重新选择。')
@@ -127,6 +126,7 @@ def adjust(core,c,p,rid=None):
     after[dest].insert(index,block)
     if before==after:
         raise BusinessError('validation','请先改变日期、顺序或估时。')
+    block['target_version']=target['version']
     changes=[]
     drafts=[]
     for day in days:
@@ -174,7 +174,12 @@ def undo(core,c,p,rid):
             AND json_extract(data,'$.plan_id')=?""",(current['id'],)).fetchone():
             raise BusinessError('undo_conflict','调整后的计划已有复盘。')
         if previous:
-            _validate(core,c,day,previous,blocks(previous),key)
+            # A deadline correction may predate this move. Validate the live
+            # version already checked above, without editing the historic block.
+            restored=blocks(previous)
+            for block in restored:
+                if block['target_id']==key:block['target_version']=target['version']
+            _validate(core,c,day,previous,restored,key)
         pending.append((info,current))
     # Archive our revisions. An absent destination returns to no plan.
     for info,current in pending:

@@ -247,6 +247,21 @@ def test_cross_day_preview_commit_replay_undo_and_absent_day(core):
     assert core.query('daily_review',date=TODAY)['plan']['id']==old['id']
 
 
+def test_pre_move_deadline_correction_survives_move_and_undo(core):
+    a=task(core,'Corrected deadline')
+    original=plan(core,[{'target_id':a['id']}],day=TODAY)
+    updated=command(core,'update',{'id':a['id'],'version':a['version'],
+        'patch':{'data':{'due_date':FUTURE,'due_time':'18:00'}}})['entity']
+    with pytest.raises(BusinessError,match='先改变'):
+        core.query('preview_plan_adjustment',**adjustment(core,updated,to_date=TODAY))
+    req=adjustment(core,updated)
+    req['token']=core.query('preview_plan_adjustment',**req)['token']
+    command(core,'adjust_plan',req,'move-corrected')
+    command(core,'undo_plan_adjustment',{'request_id':'move-corrected'})
+    assert core.query('daily_review',date=TODAY)['plan']['id']==original['id']
+    assert core.query('get',id=updated['id'])['entity']==updated
+
+
 def test_adjustment_fences_both_dates_and_later_changes(core):
     a,b=task(core,'A'),task(core,'B')
     old=plan(core,[{'target_id':a['id']}],day=TODAY)
