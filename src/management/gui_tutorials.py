@@ -55,6 +55,12 @@ def install_main_tutorials(window):
         TourStep(window.nav_buttons['progress'], '查看进度', '从进度进入项目与课程或打开每周回顾。'),
         TourStep(window.tools_button, '更多操作', '这里保留新建、日常习惯、助手、数据备份、版本更新与使用指南。Ctrl+K 可以搜索事项。'),
     ], host=window, ready=ready)
+    board=window.plan_page
+    manager.watch('schedule',board,lambda:[
+        TourStep(board.day,'按天核对负荷','切换日期查看当天的固定安排、估时与剩余容量。未估时任务单独标出。'),
+        TourStep(board.tasks,'调整已安排的任务','点选任务再调整日期、顺序或预计用时。查看前后负荷后确认，保留已有反馈。'),
+        TourStep(board.waiting,'从已有任务中选择','选择未排入这天的任务并点加入当天。全部任务中可以筛选、拆分和批量录入。'),
+    ],host=window,ready=ready)
     tasks = window.tasks_page
     manager.watch('tasks', tasks, lambda: [
         TourStep(lambda: first_visible(tasks.quick_input, tasks.search_input), '先记下来，再按需查找', '输入标题即可记录。下方任务库可以查找任务，记录后需手动加入今天。'),

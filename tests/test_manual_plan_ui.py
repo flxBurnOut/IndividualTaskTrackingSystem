@@ -34,6 +34,38 @@ def task(identifier,title=None):
     return {'id':identifier,'title':title or identifier,'type':'task','version':1,'data':{'completion_gate':'Known standard'},'owner_id':'course','owner_label':'Course'}
 
 
+def test_adjustment_timeout_retries_identical_write_and_guards_close(app):
+    from management.gui_plan_board import AdjustDialog
+    from PySide6.QtWidgets import QWidget,QDateEdit
+    board=QWidget()
+    board.bridge=bridge=ControlledBridge()
+    board.day=QDateEdit(QDate(2030,1,7))
+    board.value={'epoch':bridge.epoch,'plan':{'id':'plan','version':1},'load':{'count':2}}
+    calls=[]
+    board.saved=lambda *args:calls.append(args)
+    dialog=AdjustDialog(board,{'position':0,'title':'Work','target_id':'a','target_version':1})
+    dialog.show()
+    try:
+        dialog.minutes.setValue(30)
+        dialog.check()
+        bridge.deliver('preview_plan_adjustment',{'from_position':0,'to_position':0,'days':[],
+                        'token':'preview','epoch':bridge.epoch,'revision':bridge.revision})
+        dialog.apply()
+        dialog.apply()
+        assert len(bridge.commands)==1
+        bridge.commands[0]['error']({'code':'timeout','message':'retry'})
+        dialog.reject()
+        assert dialog.isVisible()
+        dialog.apply()
+        assert bridge.commands[0]['options']==bridge.commands[1]['options']
+        assert bridge.commands[0]['payload']==bridge.commands[1]['payload']
+        bridge.commands[1]['callback']({'result':{}})
+        assert len(calls)==1 and not dialog.isVisible()
+    finally:
+        board.deleteLater()
+        app.processEvents()
+
+
 def test_selection_survives_pages_and_filters_without_duplicate_blocks(app):
     bridge=ControlledBridge();dialog=PlanDialog(bridge,date=QDate(2030,1,7))
     try:

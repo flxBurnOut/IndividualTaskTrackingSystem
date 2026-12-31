@@ -219,6 +219,93 @@ def test_predecessor_planned_on_previous_day_is_not_actual_completion(core):
                                                    'blocks': [{'target_id': b['id']}]})
 
 
+def adjustment(core, item, **change):
+    old=core.query('plan_day',date=TODAY)['plan']
+    return {'date':TODAY,'to_date':FUTURE,'plan':{k:old[k] for k in ('id','version')},
+            'id':item['id'],'version':item['version'],**change}
+
+
+def test_cross_day_preview_commit_replay_undo_and_absent_day(core):
+    a,b=task(core,'First'),task(core,'Second')
+    old=plan(core,[{'target_id':a['id'],'minutes':20},{'target_id':b['id']}],day=TODAY)
+    req=adjustment(core,a,minutes=45)
+    before=core.query('state')
+    preview=core.query('preview_plan_adjustment',**req)
+    assert preview['days'][0]['after']['missing']==1 and preview['days'][1]['after']['minutes']==45
+    assert core.query('state')==before
+    req['token']=preview['token']
+    saved=command(core,'adjust_plan',req,'synthetic-move')
+    assert command(core,'adjust_plan',req,'synthetic-move')==saved
+    assert core.query('state')['revision']==before['revision']+1
+    assert core.query('get',id=a['id'])['entity']==a
+    assert [r['target_id'] for r in core.query('daily_review',date=TODAY)['items']]==[b['id']]
+    assert [r['target_id'] for r in core.query('daily_review',date=FUTURE)['items']]==[a['id']]
+    with pytest.raises(BusinessError,match='计划'):
+        command(core,'undo',{'request_id':'synthetic-move'})
+    command(core,'undo_plan_adjustment',{'request_id':'synthetic-move'})
+    assert not core.query('daily_review',date=FUTURE)['has_plan']
+    assert core.query('daily_review',date=TODAY)['plan']['id']==old['id']
+
+
+def test_adjustment_fences_both_dates_and_later_changes(core):
+    a,b=task(core,'A'),task(core,'B')
+    old=plan(core,[{'target_id':a['id']}],day=TODAY)
+    req=adjustment(core,a)
+    req['token']=core.query('preview_plan_adjustment',**req)['token']
+    plan(core,[{'target_id':b['id']}])
+    with pytest.raises(BusinessError,match='预览'):
+        command(core,'adjust_plan',req)
+    assert core.query('daily_review',date=TODAY)['plan']['id']==old['id']
+    req['token']=core.query('preview_plan_adjustment',**req)['token']
+    command(core,'adjust_plan',req,'synthetic-move')
+    plan(core,[],day=TODAY)
+    with pytest.raises(BusinessError,match='后续'):
+        command(core,'undo_plan_adjustment',{'request_id':'synthetic-move'})
+    assert core.query('daily_review',date=FUTURE)['summary']['total']==2
+
+
+def test_adjustment_atomic_rollback_and_protected_feedback(core,monkeypatch):
+    a,b=task(core,'A'),task(core,'B')
+    old=plan(core,[{'target_id':a['id']},{'target_id':b['id']}],day=TODAY)
+    req=adjustment(core,a)
+    req['token']=core.query('preview_plan_adjustment',**req)['token']
+    create=core._create
+    def fail_second(c,p,rid):
+        if p['type']=='plan' and p['data']['date']==FUTURE:
+            raise BusinessError('validation','second day failure')
+        return create(c,p,rid)
+    before=core.query('state')
+    with monkeypatch.context() as m:
+        m.setattr(core,'_create',fail_second)
+        with pytest.raises(BusinessError,match='second day'):
+            command(core,'adjust_plan',req)
+    assert core.query('state')==before and core.query('daily_review',date=TODAY)['plan']['id']==old['id']
+    command(core,'record_feedback',{'target_id':a['id'],'business_date':TODAY,
+        'dimensions':{'completion':'incomplete'},'source_text':'Explicit incomplete'})
+    with pytest.raises(BusinessError,match='反馈'):
+        core.query('preview_plan_adjustment',**req)
+    command(core,'create',{'type':'rule','title':'Limit','data':{'rule_kind':'capacity','minutes':10}})
+    with pytest.raises(BusinessError,match='容量'):
+        core.query('preview_plan_adjustment',**adjustment(core,b,minutes=20))
+
+
+def test_reorder_and_estimate_respect_dependencies_and_events(core):
+    a,b=task(core,'A'),task(core,'B')
+    plan(core,[{'target_id':a['id']},{'target_id':b['id']}],day=TODAY)
+    req=adjustment(core,b,to_date=TODAY,position=0,minutes=30)
+    req['token']=core.query('preview_plan_adjustment',**req)['token']
+    command(core,'adjust_plan',req,'order-result')
+    assert core.query('plan_day',date=TODAY)['items'][0]['planned_minutes']==30
+    command(core,'undo_plan_adjustment',{'request_id':'order-result'})
+    depend(core,b,a)
+    with pytest.raises(BusinessError,match='前置'):
+        core.query('preview_plan_adjustment',**req)
+    plan(core,[{'target_id':a['id'],'start':'14:00','end':'14:30'}],day=TODAY,mode='standard')
+    command(core,'create',{'type':'event','title':'Lesson','data':{'date':FUTURE,'start':'14:10','end':'15:00'}})
+    with pytest.raises(BusinessError,match='固定时段'):
+        core.query('preview_plan_adjustment',**adjustment(core,a))
+
+
 def test_public_create_job_cannot_inject_internal_plan_baseline(core):
     command(core, 'settings', {'settings': {'ai': {'enabled': True}}})
     before = core.query('state')

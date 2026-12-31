@@ -381,6 +381,9 @@ class CommandOperations:
         if name == 'set_task_completion':
             from .reviews import set_task_completion
             return set_task_completion(self,c,p,rid)
+        if name in {'adjust_plan','undo_plan_adjustment'}:
+            from .plan_adjustment import adjust, undo
+            return (adjust if name=='adjust_plan' else undo)(self,c,p,rid)
         if name == 'revise_plan':
             from .daily_flow import revise_plan
             return revise_plan(self,c,p,rid)

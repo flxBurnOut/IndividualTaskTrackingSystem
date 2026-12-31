@@ -231,6 +231,8 @@ class RecordOperations:
         return dict(row)
 
     def undo(self, c, p, rid):
+        if c.execute("SELECT 1 FROM all_receipts WHERE request_id=? AND command='adjust_plan'",(p['request_id'],)).fetchone():
+            raise BusinessError('undo_scope','请从计划中撤销调整，同时核对两天的版本和反馈。')
         changes = list(c.execute('SELECT * FROM all_changes WHERE request_id=? ORDER BY seq DESC', (p['request_id'],)))
         if not changes or any(r['action'] not in {'create', 'update', 'move', 'archive', 'promote', 'adopt_artifact'} for r in changes):
             raise BusinessError('undo_scope', '此操作不能整体撤销；请通过对应业务流程更正。')

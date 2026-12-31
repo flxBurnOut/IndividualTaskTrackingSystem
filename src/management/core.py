@@ -191,6 +191,9 @@ class Core(CommandOperations, RecordOperations, PlanningOperations):
         return c.execute("SELECT max(coalesce((SELECT max(seq) FROM changes),0),coalesce((SELECT max(seq) FROM archived_changes),0))").fetchone()[0]
 
     def _query(self, c, name, p):
+        if name in {'plan_day','preview_plan_adjustment'}:
+            from .plan_adjustment import board, adjust
+            return board(self,c,p) if name=='plan_day' else adjust(self,c,p)
         if name == 'history_status':
             from .history_archive import status
             return status(self, c, p)

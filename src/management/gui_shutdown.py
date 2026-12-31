@@ -9,7 +9,7 @@ def shutdown_blocker(window, allowed_dialog=None):
         return '请先保存并关闭其他编辑窗口，再退出软件与后台。尚未停止后台。'
     # Stopping the service happens before MainWindow.closeEvent. Check page
     # drafts and unresolved writes here too, while the backend is still usable.
-    for name in ('tasks_page', 'today_page'):
+    for name in ('tasks_page', 'today_page','plan_page'):
         page = getattr(window, name, None)
         pending = getattr(page, 'pending_writes', None)
         if callable(pending) and pending():

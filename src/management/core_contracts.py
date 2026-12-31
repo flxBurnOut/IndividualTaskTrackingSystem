@@ -14,6 +14,9 @@ COMMANDS = ACADEMIC_COMMANDS + ['register_original', "create_task_batch", "split
 COMMANDS += ['archive_history', 'restore_context_read', 'abandon_export', 'resolve_original','storage_file','clear_material_cache','clean_residual','rehearse_backup']
 
 
+COMMANDS += ['adjust_plan','undo_plan_adjustment']
+
+
 def date_value(value, label="日期"):
     try:
         return dt.date.fromisoformat(value)

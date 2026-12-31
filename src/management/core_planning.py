@@ -112,7 +112,7 @@ class PlanningOperations:
             windows.append({'start_minute': cursor, 'end_minute': 1440})
         return {'date': day, 'mode': mode, 'tasks': active, 'hard_events': events, 'protected_times': protected, 'free_windows': windows, 'capacity_minutes': capacity, 'rules': rules, 'unknowns': unknowns, 'coverage': {'tasks_total': tasks['total'], 'tasks_returned': len(active), 'tasks_paged': tasks['next_offset'] is not None, 'hard_constraints_complete': True}, 'guidance': '计划时间为软估计，完成门保持不变。未知时段不可当作空闲。分页候选不代表完整任务集合。'}
 
-    def create_plan(self, c, p, rid, *, _retained=(), _historical_retained=()):
+    def create_plan(self, c, p, rid, *, _retained=(), _historical_retained=(), _preview=False):
         day, mode = date_value(p['date']).isoformat(), p.get('mode', 'standard')
         if mode not in {'standard', 'low_state', 'no_precise_time', 'rest'}:
             raise BusinessError('validation', '未知的计划方式。')
@@ -186,7 +186,8 @@ class PlanningOperations:
             if old['type'] != 'plan' or old['data']['date'] != day:
                 raise BusinessError('validation', '计划调整必须对应同一天的旧计划。')
             data['supersedes_id'] = old['id']
-        return self._create(c, {'type': 'plan', 'title': p.get('title') or day + ' 的计划', 'status': 'planned', 'data': data}, rid)
+        draft={'type':'plan','title':p.get('title') or day+' 的计划','status':'planned','data':data}
+        return draft if _preview else self._create(c,draft,rid)
 
     def create_checkin(self, c, p, rid):
         day = date_value(p['date']).isoformat()

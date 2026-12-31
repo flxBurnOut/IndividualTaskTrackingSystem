@@ -187,7 +187,7 @@ def test_light_and_dark_appearance_share_data_and_live_editor(app_v2, shell, tmp
         for theme in ('light', 'dark'):
             apply_appearance(app_v2, {**previous_appearance, 'theme': theme, 'font_size': 13})
             shell.resize(1390, 900)
-            for section in ('dashboard', 'today', 'tasks', 'projects', 'reviews'):
+            for section in ('dashboard', 'today', 'plan', 'tasks', 'projects', 'reviews'):
                 shell.navigate(section)
                 wait(app_v2, lambda: not shell.bridge.callbacks and not shell.dashboard_page._layout_pending)
                 # Navigation can refresh saved display preferences. Apply the
@@ -734,7 +734,7 @@ def test_text_is_complete_across_main_pages_and_secondary_windows(app_v2, shell,
         close_preview(app_v2, dialog); app_v2.processEvents()
 
     try:
-        for section in ('dashboard', 'today', 'tasks', 'projects', 'reviews'):
+        for section in ('dashboard', 'today', 'plan', 'tasks', 'projects', 'reviews'):
             shell.navigate(section)
             wait(app_v2, lambda: not shell.bridge.callbacks and not shell.page_transition.is_active())
             for width in (1700, 1100):
@@ -839,6 +839,46 @@ def test_backup_notice_rechecks_without_stacking_and_opens_settings(app_v2,shell
     callbacks[2]({'health':'verified'})
     callbacks[0]({'health':'failed'})
     assert shell.backup_notice.isHidden()
+
+
+def test_plan_board_click_preview_move_and_undo(app_v2,shell,tmp_path):
+    client=Client(shell.data_dir,autostart=False)
+    day=client.query('task_pool')['date']
+    next_day=QDate.fromString(day,'yyyy-MM-dd').addDays(1).toString('yyyy-MM-dd')
+    task=create(client,'task','合成：核对课程资料',{'due_date':day,'estimated_minutes':30})
+    create(client,'task','合成：待安排的练习')
+    client.command('create_plan',{'date':day,'mode':'no_precise_time','blocks':[{'target_id':task['id'],'minutes':30}]})
+    shell.onboarding.set_automatic(False)
+    shell.poll.stop()
+    shell.open_plan(day)
+    board=shell.plan_page
+    wait(app_v2,lambda:board.value and not shell.bridge.callbacks)
+    assert board.change.isEnabled() and board.waiting.count()==1
+    folder=Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR',str(tmp_path)))
+    settle_visuals(app_v2,shell)
+    assert shell.grab().save(str(folder/'plan-board.png'))
+    before=client.state()
+    board.change.click()
+    dialog=board.dialog
+    next(w for w in dialog.findChildren(QPushButton) if w.text()=='后一天').click()
+    next(w for w in dialog.findChildren(QPushButton) if w.text()=='加 5 分钟').click()
+    dialog.inspect.click()
+    wait(app_v2,lambda:dialog.preview and not shell.bridge.callbacks)
+    assert '35 分钟' in dialog.preview_text.text() and '截止日期仍为' in dialog.preview_text.text()
+    app_v2.processEvents()
+    assert dialog.grab().save(str(folder/'plan-change.png'))
+    assert client.state()==before
+    dialog.confirm.click()
+    dialog.confirm.click()
+    wait(app_v2,lambda:board.dialog is None and board.last_move and not shell.bridge.callbacks)
+    assert board.tasks.count()==0 and client.state()['revision']==before['revision']+1
+    moved=client.query('daily_review',date=next_day)['items']
+    assert moved[0]['target_id']==task['id'] and moved[0]['planned_minutes']==35
+    board.undo_button.click()
+    wait(app_v2,lambda:not shell.bridge.callbacks and not board.last_move)
+    assert board.tasks.count()==1 and not client.query('daily_review',date=next_day)['has_plan']
+    assert client.query('get',id=task['id'])['entity']['data']['due_date']==day
+    assert client.state()['revision']==before['revision']+2
 
 
 def test_three_routes_six_creation_types_and_secondary_views(app_v2, shell):
@@ -1363,7 +1403,7 @@ def test_real_navigation_renders_distinct_entrance_frames_after_layout_and_setti
         QTest.mouseClick(shell.nav_buttons['plan'], Qt.MouseButton.LeftButton)
         wait(app_v2, lambda: shell.page_transition.animation.state() == QAbstractAnimation.State.Running
              and .90 < shell.page_transition._veil.opacity < 1.0)
-        assert shell.section == 'tasks' and shell.page_transition._veil.isVisible()
+        assert shell.section == 'plan' and shell.page_transition._veil.isVisible()
         shell.load_display_preferences()
         early = capture_frame()
         frames = [early]

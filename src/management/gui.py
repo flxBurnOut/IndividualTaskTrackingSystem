@@ -24,10 +24,11 @@ from .gui_calendar import install_calendar
 from .branding import APP_NAME
 
 NAVIGATION = [('today','今天'), ('plan','计划'), ('progress','进度')]
-PARENTS = {'today':'today', 'tasks':'plan', 'dashboard':'progress', 'projects':'progress', 'reviews':'today'}
+PARENTS = {'plan':'plan', 'today':'today', 'tasks':'plan', 'dashboard':'progress', 'projects':'progress', 'reviews':'today'}
 TITLES = {
     'today': ('今天','核对当天安排、执行反馈和截止风险'),
-    'tasks': ('计划','查找待办，调整计划和固定课表'),
+    'plan': ('计划','调整顺序、日期和估时，核对两天的负荷'),
+    'tasks': ('全部任务','筛选、录入和拆分任务'),
     'dashboard': ('进度','从汇总查看项目、课程和每周回顾'),
     'projects': ('项目与课程','查看所属任务、资料、笔记与历史'),
     'reviews': ('复盘','补录反馈并查看一周的变化'),
@@ -341,8 +342,9 @@ class MainWindow(QMainWindow):
         self.context_actions = {}
         for key,label,callback in [
                 ('daily','每日复盘',lambda:self.open_review(self.today_page.date_iso())),
-                ('manual','详细安排',lambda:self.manual_plan(self.today_page.date_iso())),
-                ('week','每周课表',lambda:self.open_timetable(self.today_page.date_iso())),
+                ('manual','详细安排',lambda:self.manual_plan(self.plan_page.day.date().toString('yyyy-MM-dd'))),
+                ('library','全部任务',lambda:self.navigate('tasks')),
+                ('week','每周课表',lambda:self.open_timetable(self.plan_page.day.date().toString('yyyy-MM-dd'))),
                 ('projects','项目与课程',self.open_project),
                 ('weekly','每周回顾',lambda:self.open_review(self.today_page.date_iso(),'weekly')),
                 ('back','返回',self.return_to_main)]:
@@ -373,7 +375,7 @@ class MainWindow(QMainWindow):
         self.codex_connection_panel.hide()
         main_layout.addWidget(self.codex_connection_panel)
         self.pages = QStackedWidget()
-        self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.manual_plan, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved, on_timetable=self.open_timetable, on_habits=self.open_habits)
+        self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.open_plan, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved, on_timetable=self.open_timetable, on_habits=self.open_habits)
         install_calendar(self.today_page.date)
         self.today_page.error.connect(self.show_error)
         self.today_page.review_attention.connect(self.review_attention_changed)
@@ -391,7 +393,10 @@ class MainWindow(QMainWindow):
         self.dashboard_page.review_attention.connect(self.review_attention_changed)
         for page in (self.dashboard_page, self.review_page):
             page.chart_settings_requested.connect(lambda key: self.open_settings(page='显示', chart_key=key))
+        from .gui_plan_board import PlanBoard
+        self.plan_page=PlanBoard(self.bridge,self)
         self.pages.addWidget(self.today_page)
+        self.pages.addWidget(self.plan_page)
         self.pages.addWidget(self.dashboard_page)
         self.pages.addWidget(self.tasks_page)
         self.pages.addWidget(self.workspace_page)
@@ -434,10 +439,10 @@ class MainWindow(QMainWindow):
         self.header_panel.style().polish(self.header_panel)
         brand = self.navigation_sidebar.findChild(QLabel, 'Brand')
         scale = current_appearance()['font_size'] / 13
-        widths = [176, *(button.fontMetrics().horizontalAdvance(button.text()) + 76
+        widths = [max(176,round(145*scale)), *(button.fontMetrics().horizontalAdvance(button.text()) + 76
                          for button in self.nav_buttons.values())]
         if brand is not None:
-            widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 66)
+            widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 80)
         widths.extend(button.fontMetrics().horizontalAdvance(button.text()) + 80 + round(12*scale)
                       for button in (self.tools_button, self.settings_button))
         self.navigation_sidebar.setFixedWidth(max(widths))
@@ -561,6 +566,8 @@ class MainWindow(QMainWindow):
         self._calendar_day, self._clock_minute = clock_snapshot(self._business_timezone)
         if self.today_page.date.date() == previous and previous != self._calendar_day:
             self.today_page.date.setDate(self._calendar_day)
+        if self.plan_page.day.date()==previous and previous!=self._calendar_day:
+            self.plan_page.day.setDate(self._calendar_day)
         self._saved_appearance = normalize_appearance(settings.get('appearance'))
         apply_appearance(QApplication.instance(), self._saved_appearance)
         self.review_page.set_chart_preferences(settings.get('charts', {}))
@@ -611,7 +618,7 @@ class MainWindow(QMainWindow):
         self.main_section=parent
         self.nav_buttons[parent].setChecked(True)
         self.refresh_navigation_icons()
-        actions={'today':('daily',),'tasks':('manual','week'),'dashboard':('projects','weekly')}
+        actions={'today':('daily',),'plan':('manual','week','library'),'dashboard':('projects','weekly')}
         for name,button in self.context_actions.items():
             button.setVisible(name in actions.get(section,('back',)))
         self.context_actions['back'].setText('返回'+dict(NAVIGATION)[parent])
@@ -621,10 +628,10 @@ class MainWindow(QMainWindow):
         self.page_title.setToolTip(description)
         self.page_title.setAccessibleDescription(description)
         self.pages.setCurrentWidget({'dashboard':self.dashboard_page,'today':self.today_page,
-            'tasks':self.tasks_page,'projects':self.workspace_page,'reviews':self.review_page}[section])
+            'plan':self.plan_page,'tasks':self.tasks_page,'projects':self.workspace_page,'reviews':self.review_page}[section])
 
     def navigate(self, section):
-        section={'plan':'tasks','progress':'dashboard'}.get(section,section)
+        section={'progress':'dashboard'}.get(section,section)
         if section not in PARENTS:
             return
         if section=='tasks':
@@ -651,6 +658,8 @@ class MainWindow(QMainWindow):
             self.dashboard_page.refresh()
         elif self.section == "today":
             self.today_page.refresh()
+        elif self.section == "plan":
+            self.plan_page.refresh()
         elif self.section == "tasks":
             self.tasks_page.refresh()
         elif self.section == "projects":
@@ -683,6 +692,10 @@ class MainWindow(QMainWindow):
     def workspace_changed(self, receipt=None):
         self.notice.hide()
         self.statusBar().showMessage("整理已保存。", 4500)
+
+    def open_plan(self,date):
+        self.plan_page.day.setDate(QDate.fromString(date,'yyyy-MM-dd'))
+        self.navigate('plan')
 
     def open_today(self, date):
         self.navigate('today')
@@ -903,6 +916,9 @@ class MainWindow(QMainWindow):
             self._calendar_day = calendar_day
             if self.today_page.date.date() == previous:
                 self.today_page.date.setDate(calendar_day)
+            board=getattr(self,"plan_page",None)
+            if board and board.day.date()==previous and not board.pending_writes():
+                board.day.setDate(calendar_day)
             clock_changed = True
         self.poll_pending = True
         def loaded(result):
@@ -911,7 +927,7 @@ class MainWindow(QMainWindow):
             self.change_epoch = result.get("epoch", self.bridge.epoch)
             if "background" in result:
                 self.show_background_health(result["background"])
-            if result.get("items") or result.get("reset_required") or clock_changed and self.section in {"dashboard", "today", "tasks"}:
+            if result.get("items") or result.get("reset_required") or clock_changed and self.section in {"dashboard", "today", "tasks", "plan"}:
                 if result.get("reset_required") or any(item.get("action")=="settings" for item in result.get("items",[])):
                     self.load_display_preferences()
                 self.refresh()
@@ -957,7 +973,7 @@ class MainWindow(QMainWindow):
             else:
                 event.ignore()
             return
-        if self.tasks_page.pending_writes() or (hasattr(self.today_page, 'pending_writes') and self.today_page.pending_writes()):
+        if self.plan_page.pending_writes() or self.tasks_page.pending_writes() or (hasattr(self.today_page, 'pending_writes') and self.today_page.pending_writes()):
             self.notice.setText('正在保存任务，请等待结果后再关闭；保存失败时会保留输入。')
             self.notice.show()
             event.ignore()
