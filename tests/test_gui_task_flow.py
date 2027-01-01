@@ -283,7 +283,7 @@ def test_today_chinese_warning_and_empty_plan_text_fit_after_resize(app, font_si
             labels = [label for section in (page.plan_box, page.attention_box, page.tasks_box)
                       for label in section.findChildren(QLabel) if label.isVisible() and label.text()]
             assert any(label.objectName() == 'AttentionText' for label in labels)
-            assert any('未填写日期的任务' in label.text() for label in labels)
+            assert any('创建计划' in label.text() and '加入已有任务' in label.text() for label in labels)
             for label in labels:
                 assert_label_fits(label)
             for row in page.attention_box.findChildren(QFrame, 'TimelineRow'):
