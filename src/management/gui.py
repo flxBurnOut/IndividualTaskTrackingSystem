@@ -235,11 +235,6 @@ class MainWindow(QMainWindow):
         from .gui_tutorials import install_main_tutorials
         self.onboarding = OnboardingManager(self, self.data_dir)
         self.onboarding.error.connect(lambda message: self.statusBar().showMessage(message, 10000))
-        self.guide_current.triggered.connect(self.onboarding.show_current)
-        self.guide_intro.triggered.connect(self.show_intro)
-        self.guide_automatic.setChecked(self.onboarding.automatic)
-        self.guide_automatic.toggled.connect(self.onboarding.set_automatic)
-        self.onboarding.automatic_changed.connect(self.guide_automatic.setChecked)
         install_main_tutorials(self)
         self.codex_connection.changed.connect(self.show_codex_connection)
         bind_theme(self, self.refresh_global_metrics)
@@ -315,25 +310,14 @@ class MainWindow(QMainWindow):
             self.direct_buttons[key] = button
         nav_layout.addStretch()
         from .gui_menu import MenuButton
-        self.tools_button = MenuButton('更多工具')
-        self.tools_button.setAccessibleName('更多操作与使用指南')
-        self.tools_menu = QMenu(self.tools_button)
-        self.tools_button.setMenu(self.tools_menu)
-        self.create_menu = self.tools_menu.addMenu('新建')
-        self.tools_menu.addAction('全部任务',lambda: self.navigate('tasks'))
-        self.tools_menu.addAction('日常习惯',self.open_habits)
-        self.tools_menu.addAction('助手处理记录',self.open_jobs)
-        self.tools_menu.addAction('Codex 协助',lambda:self.open_settings(page='Codex 协助'))
-        self.tools_menu.addSeparator()
-        self.tools_menu.addAction('数据与备份',lambda:self.open_settings(page='数据与高级'))
-        self.tools_menu.addAction('版本与更新',self.open_update)
-        self.guide_menu = self.tools_menu.addMenu('使用指南')
-        self.guide_current = self.guide_menu.addAction("重看当前面板介绍")
-        self.guide_intro = self.guide_menu.addAction("查看入门导览")
-        self.guide_menu.addSeparator()
-        self.guide_automatic = self.guide_menu.addAction("自动介绍新面板")
-        self.guide_automatic.setCheckable(True)
-        side.addWidget(self.tools_button)
+        self.create_button = MenuButton('新建')
+        self.create_menu = QMenu('新建', self.create_button)
+        self.create_button.setMenu(self.create_menu)
+        side.addWidget(self.create_button)
+        self.history_button = make_button('助手记录', self.open_jobs)
+        self.history_button.setObjectName('QuietButton')
+        self.history_button.setToolTip('查看助手处理记录、运行状态和待核对的结果')
+        side.addWidget(self.history_button)
         self.settings_button = make_button("设置", self.open_settings)
         self.settings_button.setObjectName("QuietButton")
         side.addWidget(self.settings_button)
@@ -381,8 +365,9 @@ class MainWindow(QMainWindow):
         self.back_shortcut = QShortcut(QKeySequence('Alt+Left'), self)
         self.back_shortcut.activated.connect(self.return_to_main)
         header.addWidget(self.search_input)
-        self.jobs_button = make_button('助手处理记录', self.open_jobs)
-        self.jobs_button.hide()
+        self.jobs_status = plain_label('', 'SidebarHint')
+        self.jobs_status.setToolTip('在侧栏“助手记录”中查看详情')
+        self.jobs_status.hide()
         main_layout.addWidget(self.header_panel)
         self.notice = plain_label("", "Notice")
         self.notice.hide()
@@ -403,7 +388,9 @@ class MainWindow(QMainWindow):
         self.codex_connection_panel.hide()
         main_layout.addWidget(self.codex_connection_panel)
         self.pages = QStackedWidget()
-        self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.edit_day, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved, on_timetable=self.open_timetable, on_habits=self.open_habits)
+        self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.edit_day, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved)
+        self.today_page.habits_summary.connect(self.direct_buttons['habits'].setStatusTip)
+        self.today_page.habits_hint.connect(self.direct_buttons['habits'].setToolTip)
         install_calendar(self.today_page.date)
         self.today_page.date.dateChanged.connect(self.update_day_title)
         self.today_page.on_owner=self.open_owner
@@ -419,7 +406,7 @@ class MainWindow(QMainWindow):
         self.review_page = ReviewPage(self.bridge, self, on_changed=lambda r:self.saved(r, refreshed='reviews'),
                                       on_codex=self.review_handoff)
         self.review_page.has_pending.connect(self.pending_review_changed)
-        self.review_page.tabs.currentChanged.connect(self.review_section_changed)
+        self.review_page.pages.currentChanged.connect(self.review_section_changed)
         self.dashboard_page = DashboardPage(self.bridge, self, on_today=self.open_today, on_timetable=self.open_timetable, on_projects=self.open_project, on_task=self.open_task)
         self.dashboard_page.error.connect(self.show_error)
         self.dashboard_page.on_all_tasks=self.open_all_tasks
@@ -444,7 +431,7 @@ class MainWindow(QMainWindow):
         self.activity_label = QLabel()
         self.statusBar().addWidget(self.connection_label, 1)
         self.statusBar().addPermanentWidget(self.activity_label)
-        self.statusBar().addPermanentWidget(self.jobs_button)
+        self.statusBar().addPermanentWidget(self.jobs_status)
         self.backup_notice = make_button('', lambda: self.open_settings(page='数据与高级'))
         self.backup_notice.setObjectName('QuietButton')
         self.backup_notice.hide()
@@ -478,7 +465,7 @@ class MainWindow(QMainWindow):
         if brand is not None:
             widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 80)
         widths.extend(button.fontMetrics().horizontalAdvance(button.text()) + 80 + round(12*scale)
-                      for button in (self.tools_button, self.settings_button))
+                      for button in (self.create_button, self.history_button, self.settings_button))
         self.navigation_sidebar.setFixedWidth(max(widths))
         self.refresh_navigation_icons()
 
@@ -491,7 +478,8 @@ class MainWindow(QMainWindow):
         for key, button in (self.nav_buttons | self.direct_buttons).items():
             button.setIcon(symbol_icon(icons.get(key,key), color('primary') if button.isChecked() else color('muted'), size))
             button.setIconSize(QSize(size, size))
-        self.tools_button.setIcon(symbol_icon('more',color('muted'),size))
+        self.create_button.setIcon(symbol_icon('plus',color('muted'),size))
+        self.history_button.setIcon(symbol_icon('assistant',color('muted'),size))
         self.settings_button.setIcon(symbol_icon('settings',color('muted'),size))
         self.search_symbol.setVisible(True)
         self.search_symbol.setIcon(symbol_icon('search', color('muted'), 16))
@@ -593,7 +581,7 @@ class MainWindow(QMainWindow):
                 dialog.set_assistants_visible(self._assistants_visible)
         self.codex_connection.configure(settings)
         self.show_codex_connection(self.codex_connection.snapshot())
-        self.jobs_button.setVisible(self._assistant_work_pending)
+        self.jobs_status.setVisible(self._assistant_work_pending)
         self.refresh_assistant_activity()
         self._business_timezone = settings.get("timezone")
         self.today_page.business_timezone = self._business_timezone
@@ -647,14 +635,14 @@ class MainWindow(QMainWindow):
 
     def _route_key(self):
         if self.section == 'reviews':
-            return 'weekly' if self.review_page.tabs.currentIndex() == 1 else 'daily'
+            return 'weekly' if self.review_page.pages.currentIndex() == 1 else 'daily'
         return 'progress' if self.section == 'dashboard' else self.section
 
     def _route_scroll(self):
         return {'today': self.today_page.scroll, 'plan': self.plan_page.tasks,
                 'dashboard': self.dashboard_page, 'tasks': self.tasks_page.items,
                 'projects': self.workspace_page.scroll,
-                'reviews': self.review_page.week_scroll if self.review_page.tabs.currentIndex()
+                'reviews': self.review_page.week_scroll if self.review_page.pages.currentIndex()
                            else self.review_page.scroll}[self.section].verticalScrollBar()
 
     def _remember_route(self, key, scroll):
@@ -667,7 +655,7 @@ class MainWindow(QMainWindow):
             self._remember_route(self._route_key(), self._route_scroll())
         self.section=section
         parent=PARENTS[section]
-        if section=='reviews' and self.review_page.tabs.currentIndex()==1:
+        if section=='reviews' and self.review_page.pages.currentIndex()==1:
             parent='progress'
         self.main_section=parent
         routes = self.nav_buttons | self.direct_buttons
@@ -873,11 +861,15 @@ class MainWindow(QMainWindow):
         self.bridge.query("get", loaded, self.show_error, id=identifier)
 
     def open_review(self, date, mode="daily"):
-        self.review_page.tabs.setCurrentIndex(1 if mode == "weekly" else 0)
+        same_date = self.section == 'reviews' and date == self.selected_date()
+        self.review_page.pages.setCurrentIndex(1 if mode == "weekly" else 0)
         if self.section != 'reviews':
             self._select_route('reviews')
         self.notice.hide()
-        self.review_page.set_date(date)
+        # Both pages are already populated by one dated refresh. Switching
+        # between them must preserve draft widgets and scroll positions.
+        if not same_date:
+            self.review_page.set_date(date)
 
     def pending_review_changed(self, pending):
         self.review_pending = bool(pending)
@@ -914,7 +906,7 @@ class MainWindow(QMainWindow):
         import re
         match=re.search(r'\b\d{4}-\d{2}-\d{2}\b',prompt)
         day=match.group(0) if match else self._calendar_day.toString('yyyy-MM-dd')
-        kind='weekly_review' if self.review_page.tabs.currentIndex()==1 else 'daily_review'
+        kind='weekly_review' if self.review_page.pages.currentIndex()==1 else 'daily_review'
         self.open_assistance(prompt=prompt, date=day, scope={'kind':kind,'date':day})
 
     def workspace_assistance(self, entity, organize=False, intent=None, note_id=None):
@@ -960,9 +952,12 @@ class MainWindow(QMainWindow):
             dialog.focus_chart(chart_key)
         try:
             dialog.exec()
+            action = dialog.after_close
         finally:
             dialog.deleteLater()
             self.check_backup_health()
+        if action and not self.closed:
+            QTimer.singleShot(0, self, action)
 
     def open_habits(self, *_args, reminders=False):
         from .gui_workflows import HabitsDialog
@@ -1009,8 +1004,8 @@ class MainWindow(QMainWindow):
             active, awaiting = result['active'], result['awaiting_review']
             self.today_page.set_changes(result.get('changes',[]),self.open_change)
             self._assistant_work_pending = bool(active or awaiting)
-            self.jobs_button.setText(f'助手：{active} 项处理中 · {awaiting} 项待核对' if active or awaiting else '助手处理记录')
-            self.jobs_button.setVisible(self._assistant_work_pending)
+            self.jobs_status.setText(f'助手：{active} 项处理中 · {awaiting} 项待核对' if active or awaiting else '助手处理记录')
+            self.jobs_status.setVisible(self._assistant_work_pending)
             finish()
         def failed(_error):
             # An optional status read must not interrupt manual work.

@@ -79,7 +79,7 @@ def test_codex_connection_alert_keeps_failures_visible_and_ready_in_menu(app, wi
         app.processEvents()
         assert window.codex_connection_panel.isVisible()==(state!='ready')
         assert window.codex_connection_retry.isVisible()==(state!='ready')
-        assert 'Codex 协助' in [a.text() for a in window.tools_menu.actions()]
+        assert window.settings_button.isVisible()
         assert window.codex_connection_note.text()
         assert '退出 Codex' not in window.codex_connection_note.text()
     calls = []
@@ -240,7 +240,7 @@ def test_header_search_accepts_text_and_keyboard_without_retyping(app, window, m
             window.search_dialog.reject()
 
 
-def test_habits_and_assistant_remain_in_tools_menu(app, window, monkeypatch):
+def test_sidebar_keeps_habits_and_moves_configuration_to_settings(app, window, monkeypatch):
     from types import SimpleNamespace
     from management import gui_workflows
     client = Client(window.data_dir, autostart=False)
@@ -253,16 +253,24 @@ def test_habits_and_assistant_remain_in_tools_menu(app, window, monkeypatch):
         def exec(self): calls.append('habits')
         def deleteLater(self): pass
     monkeypatch.setattr(gui_workflows, 'HabitsDialog', Habits)
-    actions={a.text():a for a in window.tools_menu.actions()}
-    assert window.tools_button.isVisible() and {'新建','日常习惯','Codex 协助','版本与更新','使用指南','数据与备份'}<=actions.keys()
-    actions['日常习惯'].trigger()
-    window.today_page.habits_button.trigger()
+    assert not hasattr(window, 'tools_menu') and window.create_button.menu() is window.create_menu
+    assert window.history_button.isVisible() and window.settings_button.isVisible()
+    assert window.direct_buttons['habits'].statusTip()
+    window.direct_buttons['habits'].click()
     window.open_settings(page='日常习惯')
     window.open_settings(page='复盘时间')
-    assert calls == ['habits', 'habits', 'habits', 'reminders', 'habits']
-    monkeypatch.setattr(window, 'open_settings', lambda *args, **kwargs: calls.append(kwargs.get('page')))
-    actions['Codex 协助'].trigger()
-    assert calls[-1] == 'Codex 协助'
+    assert calls == ['habits', 'habits', 'reminders', 'habits']
+    settings = SettingsDialog(window.bridge,window.capabilities,window.data_dir,window)
+    try:
+        assert {'Codex 协助','数据与高级'} <= {settings.tabs.tabText(i) for i in range(settings.tabs.count())}
+        assert settings.update_button.text() == '版本与更新'
+        assert settings.guide_button.menu().title() == '使用指南'
+        labels = [a.text() for a in settings.guide_button.menu().actions() if not a.isSeparator()]
+        assert labels == ['介绍当前设置页','重看主窗口当前页','查看入门导览','自动介绍新面板']
+    finally:
+        wait(app,lambda:not window.bridge.callbacks)
+        settings.close()
+        settings.deleteLater()
     assert client.state()['revision'] == before
 
 def test_search_rejects_late_response_for_old_text(app):

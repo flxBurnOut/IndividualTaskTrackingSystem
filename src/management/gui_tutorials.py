@@ -1,6 +1,6 @@
 """Short, read-only tours anchored to the real controls of each workspace."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QDialogButtonBox, QHBoxLayout, QLabel, QMenu, QPushButton
 from shiboken6 import isValid
 
 from .gui_onboarding_overlay import TourStep
@@ -53,7 +53,7 @@ def install_main_tutorials(window):
         TourStep(lambda: first_visible(*today.plan_box.findChildren(QPushButton, 'ReviewChoice'), today.manual_button), '跟进当天计划', '没有计划时点“创建计划”。按实际情况点“完成”或“未完成”，保存后当天数字和周图会一起更新。点“每日复盘”可补录或更正。'),
         TourStep(window.nav_buttons['plan'], '调整计划', '点“编辑计划”安排任务，或直接调整顺序、日期和估时。点“查看与跟进”回到当天。'),
         TourStep(window.nav_buttons['progress'], '查看进度', '点“每日完成进度”中的日期可查看当天计划。这里也能进入项目、课程和每周回顾。'),
-        TourStep(window.tools_button, '切换页面与返回', '复盘、回顾、全部任务、项目与课程、课表和习惯都在左侧。点左上角的返回按钮或按 Alt+← 回到上一页。新建、助手和备份在更多工具里。'),
+        TourStep(window.settings_button, '切换页面与返回', '复盘、回顾、任务、课程、课表和习惯都在左侧。点左上角的返回按钮或按 Alt+← 回到上一页。打开设置可查看使用指南、Codex 协助、备份和版本信息。'),
     ], host=window, ready=ready)
     board=window.plan_page
     manager.watch('schedule',board,lambda:[
@@ -71,7 +71,7 @@ def install_main_tutorials(window):
     manager.watch('projects', workspace, lambda: [
         TourStep(lambda: first_visible(workspace.expand_directory_button, *workspace.directory_panel.findChildren(QLabel, 'SectionHeading')), '按归属整理事项', '在标题下方展开目录，选择项目或课程；目录收起时先点击“展开目录”。拖动事项会修改真实归属。'),
         TourStep(lambda: visible_button(workspace.content, '＋ 添加', '新建项目', '新建课程'), '任务和资料放在所属事项里', '打开项目或课程后，通过“＋ 添加”加入任务、资料、笔记或日程。还没有所属事项时，可以先新建；各列表底部支持翻页。'),
-        TourStep(window.tools_button, '从更多进入新建', '可手动创建项目或课程，再进入详情补充任务和资料。'),
+        TourStep(window.create_button, '新建项目或课程', '从侧栏直接点新建，选择项目或课程，再进入详情补充任务和资料。'),
     ], host=window, ready=ready)
     review = window.review_page
     manager.watch('review.daily', review.daily_tab, lambda: [
@@ -101,15 +101,30 @@ def install_dialog_tutorial(dialog, kind):
         if steps is None:
             return
         manager.watch(kind, dialog, steps, host=dialog)
-    _add_dialog_help(dialog, manager)
+    _add_dialog_help(dialog, manager, ancestor if kind == 'settings' else None)
 
 
-def _add_dialog_help(dialog, manager):
-    guide = QPushButton('使用指南', dialog)
+def _add_dialog_help(dialog, manager, main=None):
+    if main is not None:
+        from .gui_menu import MenuButton
+        guide = MenuButton('使用指南', dialog)
+        menu = QMenu('使用指南', guide)
+        guide.setMenu(menu)
+        menu.addAction('介绍当前设置页', manager.show_current)
+        menu.addAction('重看主窗口当前页', lambda: dialog.leave_for(manager.show_current))
+        menu.addAction('查看入门导览', lambda: dialog.leave_for(main.show_intro))
+        menu.addSeparator()
+        automatic = menu.addAction('自动介绍新面板')
+        automatic.setCheckable(True)
+        automatic.setChecked(manager.automatic)
+        automatic.toggled.connect(manager.set_automatic)
+        manager.automatic_changed.connect(automatic.setChecked)
+    else:
+        guide = QPushButton('使用指南', dialog)
+        guide.setToolTip('重新查看当前面板的介绍')
+        guide.clicked.connect(manager.show_current)
     guide.setObjectName('QuietButton')
     guide.setAutoDefault(False)
-    guide.setToolTip('重新查看当前面板的介绍')
-    guide.clicked.connect(manager.show_current)
     dialog.guide_button = guide
     layout = dialog.layout()
     first = layout.itemAt(0)

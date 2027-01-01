@@ -9,14 +9,14 @@ from PySide6.QtCore import QDate, Qt, Signal
 from PySide6.QtWidgets import (
     QDateEdit, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QTextEdit,
-    QLayout, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QLayout, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 from .gui_charts import CoverageChart, ORIGINAL_LABELS, WeekDaysChart
 from .gui_calendar import install_calendar
 from .gui_forms import EntityPicker, FeedbackDialog, FormDialog, FIELD_LABELS
 from .chart_preferences import normalize_chart_preferences
 from .gui_layout import ActionRow
-from .gui_materials import AnimatedTabWidget, TabTransition
+from .gui_materials import PageTransition
 from .gui_theme import bind_theme
 
 
@@ -334,7 +334,7 @@ class ReviewPage(QWidget):
         if on_chart_settings:
             self.chart_settings_requested.connect(on_chart_settings)
         self._build()
-        self.tab_transition = TabTransition(self.tabs)
+        self.page_transition = PageTransition(self.pages, self)
         bind_theme(self, self.apply_visual_style)
 
     def _build(self):
@@ -368,11 +368,11 @@ class ReviewPage(QWidget):
         self.refresh_button.clicked.connect(lambda: self.refresh())
         top.addWidget(self.refresh_button)
         layout.addWidget(self.header_actions)
-        self.tabs = AnimatedTabWidget()
+        self.pages = QStackedWidget()
         self.daily_tab, self.weekly_tab = QWidget(), QWidget()
-        self.tabs.addTab(self.daily_tab, '每日复盘')
-        self.tabs.addTab(self.weekly_tab, '每周回顾')
-        layout.addWidget(self.tabs, 1)
+        self.pages.addWidget(self.daily_tab)
+        self.pages.addWidget(self.weekly_tab)
+        layout.addWidget(self.pages, 1)
 
         self.day_tab_layout = QVBoxLayout(self.daily_tab)
         self.day_tab_layout.setContentsMargins(0, 0, 0, 0)
@@ -563,7 +563,7 @@ class ReviewPage(QWidget):
         self.refresh()
 
     def _open_day(self, day):
-        self.tabs.setCurrentWidget(self.daily_tab)
+        self.pages.setCurrentWidget(self.daily_tab)
         self.set_date(day)
 
     @staticmethod

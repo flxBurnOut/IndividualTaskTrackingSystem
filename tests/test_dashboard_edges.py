@@ -358,7 +358,7 @@ def test_today_legacy_profile_request_preserves_current_controls_pending_state_a
     old_appearance = current_appearance()
     bridge = ControlledBridge(); page = TodayPage(bridge)
     draft = QLineEdit('Unsaved synthetic draft', page)
-    controls = page.date, page.manual_button, page.plan_button, page.habits_button
+    controls = page.date, page.manual_button, page.plan_button, page.day_button
     day = page.date_iso()
     page.set_assistants_visible(True)
     page.review_result = {'has_plan': False, 'can_review': False}
@@ -374,7 +374,7 @@ def test_today_legacy_profile_request_preserves_current_controls_pending_state_a
             apply_appearance(app, {**old_appearance, 'theme': theme, 'font_size': font_size})
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
             assert visual_style() == 'glass'
-            assert (page.date, page.manual_button, page.plan_button, page.habits_button) == controls
+            assert (page.date, page.manual_button, page.plan_button, page.day_button) == controls
             assert page.date_iso() == day and draft.text() == 'Unsaved synthetic draft'
             assert page.pending_targets == {(day, 'candidate-one')} and page.assistants_visible
             assert not page.tasks_box.findChildren(QFrame, 'TaskRow')

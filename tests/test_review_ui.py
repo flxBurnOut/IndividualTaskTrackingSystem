@@ -479,7 +479,7 @@ def test_week_is_structured_and_missing_plans_are_not_failed_items(page, app):
     assert '分母' in widget.week_chart.denominator.text() and '不代表工作量' in widget.week_chart.denominator.text()
     assert '缺计划' in widget.week_days.day_labels[1].text()
     assert widget.findChildren(QTextEdit) == []
-    widget.tabs.setCurrentWidget(widget.weekly_tab)
+    widget.pages.setCurrentWidget(widget.weekly_tab)
     app.processEvents()
     assert not widget.week_chart.grab().isNull()
     assert bridge.commands == []
@@ -689,7 +689,7 @@ def test_glass_review_actions_fit_content_wrap_and_remain_reachable(app, tmp_pat
                 assert not button.visibleRegion().isEmpty()
 
         for has_plan in (False, True):
-            widget.tabs.setCurrentWidget(widget.daily_tab)
+            widget.pages.setCurrentWidget(widget.daily_tab)
             load(widget, bridge, daily(has_plan=has_plan))
             rows = (widget.daily_actions, widget.daily_chart_tools, widget.confirm_actions)
             settle(widget.scroll, widget.daily_body, rows)
@@ -720,7 +720,7 @@ def test_glass_review_actions_fit_content_wrap_and_remain_reachable(app, tmp_pat
                   'summary': {'planned': 12, 'done': 6, 'unreported': 6,
                               'days_with_plan': 6, 'days_without_plan': 1}, 'coverage': {}}
         bridge.deliver('weekly_review', result)
-        widget.tabs.setCurrentWidget(widget.weekly_tab)
+        widget.pages.setCurrentWidget(widget.weekly_tab)
         settle(widget.week_scroll, widget.weekly_body, (widget.week_header_tools, widget.week_days_tools))
         _assert_review_flow(widget.week_header_tools, [widget.week_chart_button])
         _assert_review_flow(widget.week_days_tools, [widget.week_days_button])
@@ -869,7 +869,7 @@ def save_visual_previews(directory):
     ]
     bridge.deliver('weekly_review', {'start':'2030-01-07','end':'2030-01-13','days':days,
         'summary':{'planned':12,'done':4,'incomplete':2,'unreported':4,'other_reported':2,'original_results':{'partial':1,'cancelled':1},'days_with_plan':5,'days_without_plan':2},'coverage':{'complete':True}})
-    widget.tabs.setCurrentWidget(widget.weekly_tab)
+    widget.pages.setCurrentWidget(widget.weekly_tab)
     application.processEvents()
     assert widget.grab().save(str(destination / 'weekly.png'))
     # Validate horizontal geometry in the actual scaled renderer; scrolling is intentional.

@@ -86,7 +86,10 @@ class DayTaskPicker(QDialog):
 class TodayPage(QWidget):
     error = Signal(object)
     review_attention = Signal(bool)
-    def __init__(self, bridge, parent=None, on_plan=None, on_manual=None, on_review=None, on_task=None, on_changed=None, on_timetable=None, on_habits=None):
+    habits_summary = Signal(str)
+    habits_hint = Signal(str)
+
+    def __init__(self, bridge, parent=None, on_plan=None, on_manual=None, on_review=None, on_task=None, on_changed=None):
         super().__init__(parent)
         self.dead = False
         self.destroyed.connect(lambda *_: setattr(self, "dead", True))
@@ -152,10 +155,8 @@ class TodayPage(QWidget):
         self.day_button.setMenu(menu)
         self.capture_action=menu.addAction('手动添加任务')
         self.capture_action.setCheckable(True)
-        self.timetable_button=menu.addAction('每周课表',lambda:on_timetable(self.date_iso()) if on_timetable else None)
         self.plan_button=menu.addAction('请助手给建议',self.request_plan)
         self.plan_button.setVisible(False)
-        self.habits_button=menu.addAction('日常习惯',lambda:on_habits() if on_habits else None)
         self._date_controls=[previous,self.date,following,today_button]
         self._plan_controls=[self.manual_button,self.pick_button,self.review_button,self.day_button]
         for widget in self._plan_controls:row.addWidget(widget)
@@ -423,8 +424,8 @@ class TodayPage(QWidget):
             self.render_tasks(result)
         def habits_loaded(result):
             if not self.dead and generation==self.generation:
-                self.habits_button.setStatusTip(result['summary_text'])
-                self.habits_button.setToolTip(result.get('gap') or '查看实际作用、启用状态和下次触发时间。')
+                self.habits_summary.emit(result['summary_text'])
+                self.habits_hint.emit(result.get('gap') or '查看实际作用、启用状态和下次触发时间。')
                 if self.restore_scroll is not None:
                     position, self.restore_scroll = self.restore_scroll, None
                     QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(position)

@@ -281,7 +281,7 @@ def test_guides_cover_main_panels_without_changing_business_data(app_v2, shell, 
     client = Client(shell.data_dir, autostart=False)
     before = client.state()
     manager = shell.onboarding
-    assert shell.guide_menu.title() == '使用指南'
+    assert shell.settings_button.isVisible() and not hasattr(shell, 'tools_menu')
     evidence = capture_onboarding(shell, tmp_path / 'packaged-gui.json')
     assert evidence['passed'] and evidence['progress_saved'] and evidence['steps'] == 6
     assert Path(evidence['screenshot']).is_file()
@@ -298,7 +298,7 @@ def test_guides_cover_main_panels_without_changing_business_data(app_v2, shell, 
             assert overlay.isVisible()
             QTest.mouseClick(overlay.next_button, Qt.MouseButton.LeftButton)
         assert manager.overlay is None
-    shell.review_page.tabs.setCurrentIndex(1)
+    shell.review_page.pages.setCurrentIndex(1)
     assert manager.show_current()
     assert manager.active_key == 'review.weekly'
     manager.overlay.skip_button.click()
@@ -455,10 +455,10 @@ def test_all_tutorial_steps_align_with_real_controls_and_keep_business_read_only
         for section,key in [('dashboard','dashboard'),('today','today'),('plan','schedule'),('tasks','tasks'),
                             ('projects','projects'),('reviews','review.daily')]:
             shell.navigate(section)
-            if section=='reviews':shell.review_page.tabs.setCurrentIndex(0)
+            if section=='reviews':shell.review_page.pages.setCurrentIndex(0)
             wait(app_v2,lambda:not shell.bridge.callbacks)
             walk(key,shell,main=True)
-        shell.review_page.tabs.setCurrentIndex(1);app_v2.processEvents()
+        shell.review_page.pages.setCurrentIndex(1);app_v2.processEvents()
         walk('review.weekly',shell,main=True)
         for key,factory in [
             ('habits',lambda:HabitsDialog(shell.bridge,shell.capabilities,shell)),
@@ -594,7 +594,7 @@ def test_populated_tutorial_targets_are_real_controls_and_tours_do_not_save(app_
         walk('review.daily',shell,'planned-results',{
             1:lambda target:target is not None and target.objectName()=='ReviewChoice',
             3:lambda target:target is (shell.review_page.confirm_button if shell.review_page.confirm_button.isVisible() else shell.review_page.feedback_button)})
-        shell.review_page.tabs.setCurrentIndex(1);app_v2.processEvents()
+        shell.review_page.pages.setCurrentIndex(1);app_v2.processEvents()
         for style in ('columns','rows','tiles'):
             shell.review_page.set_chart_preferences({'weekly_style':style});app_v2.processEvents()
             walk('review.weekly',shell,style,{1:lambda target:isinstance(target,QPushButton) and target.accessibleName().startswith('查看 ')})
@@ -752,7 +752,7 @@ def test_text_is_complete_across_main_pages_and_secondary_windows(app_v2, shell,
                 inspect(shell, entity['type'] + '-content', width, 950)
         shell.open_review(day)
         wait(app_v2, lambda: not shell.bridge.callbacks)
-        shell.review_page.tabs.setCurrentIndex(1)
+        shell.review_page.pages.setCurrentIndex(1)
         QTest.qWait(400)
         inspect(shell, 'weekly-review', 1100, 950)
         for kind in ('task', 'project', 'course', 'activity', 'domain', 'goal'):
@@ -995,7 +995,7 @@ def test_three_routes_six_creation_types_and_secondary_views(app_v2, shell):
     assert shell.section=='dashboard'
     shell.context_actions['weekly'].click()
     assert shell.section=='reviews' and shell.main_section=='progress'
-    shell.review_page.tabs.setCurrentIndex(0)
+    shell.review_page.pages.setCurrentIndex(0)
     assert shell.main_section=='today'
     assert shell.direct_buttons['daily'].isChecked()
     shell.context_actions['back'].click()
@@ -1034,7 +1034,7 @@ def test_manual_workspace_has_no_assistant_requirement_and_preserves_active_jobs
     wait(app_v2, lambda: not shell.bridge.callbacks)
     assert not shell.today_page.plan_button.isVisible()
     assert shell.codex_connection_panel.isHidden()
-    assert shell.jobs_button.isHidden()
+    assert shell.jobs_status.isHidden()
     shell.tasks_page.quick_input.setText('合成：先记录，再安排')
     shell.tasks_page.quick_button.click()
     wait(app_v2, lambda: not shell.bridge.callbacks)
@@ -1064,9 +1064,9 @@ def test_manual_workspace_has_no_assistant_requirement_and_preserves_active_jobs
     monkeypatch.setattr(shell.bridge, 'query', query)
     shell.refresh_assistant_activity()
     wait(app_v2, lambda: not shell.bridge.callbacks)
-    assert not shell.jobs_button.isHidden()
-    assert '处理中' in shell.jobs_button.text()
-    assert '2 项待核对' in shell.jobs_button.text()
+    assert not shell.jobs_status.isHidden()
+    assert '处理中' in shell.jobs_status.text()
+    assert '2 项待核对' in shell.jobs_status.text()
     assert client.query('jobs')['total'] == 0
 
 
@@ -1139,6 +1139,70 @@ def test_create_plan_from_visible_date_and_follow_without_retyping(app_v2, shell
     assert shell.selected_date()==day and shell.today_page.manual_button.text()=='调整计划'
     assert client.query('list',type='task')['total']==1
     assert client.query('list',type='feedback')['total']==0
+
+
+def test_single_entry_navigation_and_guarded_settings_links(app_v2, shell, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QTabBar, QStackedWidget
+    from management.gui_workflows import SettingsDialog
+    from management.gui_update import UpdateDialog
+    report = Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR', str(tmp_path)))
+    client = Client(shell.data_dir, autostart=False)
+    before = client.state()['revision']
+    shell.onboarding.set_automatic(False)
+    shell.poll.stop()
+    shell.resize(1200, 795)
+    assert not hasattr(shell,'tools_menu')
+    assert shell.create_button.menu() is shell.create_menu and len(shell.create_menu.actions()) == 6
+    assert all(b.isVisible() for b in (shell.create_button, shell.history_button, shell.settings_button))
+    assert not {'每周课表', '日常习惯', '全部任务'} & {a.text() for a in shell.today_page.day_button.menu().actions()}
+    review = shell.review_page
+    assert isinstance(review.pages, QStackedWidget) and not review.findChildren(QTabBar)
+    for key, title, target in (('daily','每日复盘',review.daily_tab), ('weekly','每周回顾',review.weekly_tab)):
+        shell.direct_buttons[key].click()
+        wait(app_v2,lambda:not shell.bridge.callbacks and not shell.page_transition.is_active()
+             and not review.page_transition.is_active())
+        assert shell.page_title.text()==title and review.pages.currentWidget() is target
+        assert shell.direct_buttons[key].isChecked() and target.isVisible()
+        assert shell.grab().save(str(report/f'review-{key}.png'))
+    errors, steps = [], []
+    def visit_settings():
+        dialog = next(w for w in shell.findChildren(SettingsDialog) if w.isVisible())
+        try:
+            wait(app_v2,lambda:not shell.bridge.callbacks)
+            assert dialog.guide_button.isVisible() and dialog.update_button.isVisible()
+            assert dialog.grab().save(str(report/'settings-entries.png'))
+            actions = {a.text():a for a in dialog.guide_button.menu().actions()}
+            assert '重看主窗口当前页' in actions and '查看入门导览' in actions
+            auto = actions['自动介绍新面板']
+            assert not auto.isChecked()
+            auto.trigger()
+            assert shell.onboarding.automatic
+            auto.trigger()
+            dialog._display_saving = True
+            dialog.update_button.click()
+            actions['查看入门导览'].trigger()
+            assert dialog.isVisible() and dialog.after_close is None
+            dialog._display_saving = False
+            dialog.update_button.click()
+            assert not dialog.isVisible()
+            steps.append('settings closed')
+        except BaseException as exc:
+            errors.append(exc)
+            dialog._display_saving = False
+            dialog.reject()
+    def show_update(dialog):
+        assert not any(w.isVisible() for w in shell.findChildren(SettingsDialog))
+        assert dialog.prepare.text() == '退出并准备更新'
+        steps.append('update opened')
+    monkeypatch.setattr(UpdateDialog,'exec',show_update)
+    QTimer.singleShot(0,shell,visit_settings)
+    shell.settings_button.click()
+    if errors:
+        raise errors[0]
+    wait(app_v2,lambda:not shell.bridge.callbacks and len(steps)==2)
+    assert steps==['settings closed','update opened']
+    assert shell.direct_buttons['weekly'].isChecked()
+    assert client.state()['revision']==before
 
 
 def test_direct_sidebar_and_back_follow_the_actual_route(app_v2, shell):
@@ -1505,13 +1569,13 @@ def test_inline_due_reminders_jump_to_daily_or_weekly_without_creating_questionn
     daily = next(button for button in buttons if button.text() == "前往每日复盘")
     QTest.mouseClick(weekly, Qt.MouseButton.LeftButton)
     wait(app_v2, lambda: shell.section == "reviews" and not shell.bridge.callbacks)
-    assert shell.review_page.tabs.currentIndex() == 1
+    assert shell.review_page.pages.currentIndex() == 1
     shell.navigate("today")
     wait(app_v2, lambda: not shell.bridge.callbacks)
     daily = next(button for button in shell.today_page.findChildren(QPushButton) if button.text() == "前往每日复盘")
     QTest.mouseClick(daily, Qt.MouseButton.LeftButton)
     wait(app_v2, lambda: shell.section == "reviews" and not shell.bridge.callbacks)
-    assert shell.review_page.tabs.currentIndex() == 0
+    assert shell.review_page.pages.currentIndex() == 0
     assert client.query("list", type="checkin")["total"] == 0
     assert client.query("list", type="feedback")["total"] == 0
 
@@ -1601,7 +1665,7 @@ def test_habits_guide_and_chart_preferences_apply_through_real_service(app_v2, s
                 return max(card.mapTo(body, QPoint(0, 0)).y() + card.height() for card in page.metric_cards) <= heading.mapTo(body, QPoint(0, 0)).y()
             wait(app_v2, chart_layout_ready)
             assert page.horizontalScrollBar().maximum() == 0
-            assert not shell.tools_button.visibleRegion().isEmpty()
+            assert not shell.create_button.visibleRegion().isEmpty()
             assert not shell.search_input.visibleRegion().isEmpty()
             settle_visuals(app_v2, shell)
             assert shell.grab().save(str(folder / ('custom-charts-' + theme + '.png')))
@@ -1796,9 +1860,14 @@ def test_real_tab_changes_render_entrance_frames_without_losing_unsaved_work(app
         pixels = first.width() * first.height()
         return changed / pixels, total / pixels
 
-    def switch_and_capture(tabs, transition, host, index, name):
-        bar = tabs.tabBar()
-        QTest.mouseClick(tabs.tabBar(), Qt.MouseButton.LeftButton, pos=tabs.tabBar().tabRect(index).center())
+    def switch_and_capture(tabs, transition, host, index, name, route=None):
+        if route is None:
+            bar = tabs.tabBar()
+            QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(index).center())
+        else:
+            bar = shell.direct_buttons[route]
+            QTest.mouseClick(bar, Qt.MouseButton.LeftButton)
+            assert bar.isChecked()
         assert bar.animation.state() == QAbstractAnimation.State.Running
         bar_early = capture_widget(host, bar)
         frames = {}
@@ -1811,9 +1880,10 @@ def test_real_tab_changes_render_entrance_frames_without_losing_unsaved_work(app
             requests = []
             label_running = bar.animation.state() == QAbstractAnimation.State.Running
             content_running = transition.animation.state() == QAbstractAnimation.State.Running
-            frame_states.append((label_running, round(bar._progress, 3),
+            progress = bar.animation.currentTime()/bar.animation.duration() if route else bar._progress
+            frame_states.append((label_running, round(progress, 3),
                                  content_running, round(transition._veil.opacity, 3)))
-            if 'bar_middle' not in frames and label_running and .30 < bar._progress < .65:
+            if 'bar_middle' not in frames and label_running and .30 < progress < .65:
                 requests.append(('bar_middle', bar))
             if 'early' not in frames and content_running and .90 < transition._veil.opacity < 1.0:
                 requests.append(('early', transition._stack()))
@@ -1894,8 +1964,8 @@ def test_real_tab_changes_render_entrance_frames_without_losing_unsaved_work(app
             scroll.setValue(min(90, scroll.maximum()))
             position = scroll.value()
             before = client.state()
-            switch_and_capture(page.tabs, page.tab_transition, shell, 1, 'review-weekly')
-            switch_and_capture(page.tabs, page.tab_transition, shell, 0, 'review-daily')
+            switch_and_capture(page.pages, page.page_transition, shell, 1, 'review-weekly', 'weekly')
+            switch_and_capture(page.pages, page.page_transition, shell, 0, 'review-daily', 'daily')
             assert page.item_buttons[item['id']]['done'] is choice_button
             assert choice_button.isChecked() and page._pending
             assert page._choices[day][item['id']] == 'done'
@@ -1909,7 +1979,7 @@ def test_real_tab_changes_render_entrance_frames_without_losing_unsaved_work(app
         shell.review_page._choices.clear()
         shell.review_page._update_actions()
         shell.review_pending = False
-        shell.review_page.tab_transition.stop()
+        shell.review_page.page_transition.stop()
         shell.apply_visual_style(previous_style)
         apply_appearance(app_v2, previous_appearance)
         shell.onboarding.set_automatic(automatic)
@@ -2073,7 +2143,7 @@ def test_real_progress_styles_fill_from_empty_with_distinct_middle_frame(app_v2,
     shell.load_display_preferences(); wait(app_v2, lambda: not shell.bridge.callbacks)
     before = client.state(); report = Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR', str(tmp_path)))
     if scenario.startswith('weekly-'):
-        shell.navigate('reviews'); shell.review_page.tabs.setCurrentIndex(1)
+        shell.navigate('reviews'); shell.review_page.pages.setCurrentIndex(1)
         host = shell.review_page.week_days
         kind = {'columns':VerticalCoverageBar,'rows':CoverageBar,'tiles':CoverageRing}[style]
     else:

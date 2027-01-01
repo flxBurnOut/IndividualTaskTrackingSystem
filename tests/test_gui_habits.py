@@ -34,12 +34,14 @@ def test_independent_habits_shows_real_effects_without_writing(app,tmp_path,monk
     finally:dialog.close();dialog.deleteLater();app.processEvents()
 
 
-def test_today_has_a_visible_route_to_habits(app,tmp_path):
-    core=Core(tmp_path);bridge=QueuedCoreBridge(core);opened=[];page=TodayPage(bridge,on_habits=lambda:opened.append(True));page.show();page.refresh()
+def test_today_provides_habit_status_without_a_duplicate_menu(app,tmp_path):
+    core=Core(tmp_path);bridge=QueuedCoreBridge(core);summaries=[];page=TodayPage(bridge)
+    page.habits_summary.connect(summaries.append)
+    page.show();page.refresh()
     try:
         wait(app,lambda:bridge.pending==0)
-        assert '日常习惯' in page.habits_button.text() and '自动准备待办未设置' in page.habits_button.statusTip() and page.habits_button in page.day_button.menu().actions()
-        page.habits_button.trigger();assert opened==[True]
+        assert summaries and '自动准备待办未设置' in summaries[-1]
+        assert not {'日常习惯','每周课表'} & {a.text() for a in page.day_button.menu().actions()}
     finally:page.close();page.deleteLater();app.processEvents()
 
 

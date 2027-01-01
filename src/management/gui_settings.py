@@ -64,12 +64,20 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         self._visibility_pending = False
         self._discard_close = False
         self._visibility_dirty = False
+        self.after_close = None
         self.setWindowTitle("设置")
         self.resize(900, 760)
         outer = QVBoxLayout(self)
         heading = QLabel("设置")
         heading.setObjectName("DialogHeading")
-        outer.addWidget(heading)
+        header = QHBoxLayout()
+        header.addWidget(heading, 1)
+        if callable(getattr(parent, 'open_update', None)):
+            self.update_button = QPushButton("版本与更新")
+            self.update_button.setAutoDefault(False)
+            self.update_button.clicked.connect(lambda: self.leave_for(parent.open_update))
+            header.addWidget(self.update_button)
+        outer.addLayout(header)
         from .gui_materials import AnimatedTabWidget, TabTransition
         tabs = AnimatedTabWidget()
         outer.addWidget(tabs, 1)
@@ -471,6 +479,13 @@ class SettingsDialog(CodexSettingsControls, QDialog):
         keep = box.addButton('继续编辑', QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(keep); box.exec()
         return box.clickedButton() == discard
+
+    def leave_for(self, action):
+        # A pending save or an unsaved edit must guard every exit. The main
+        # window opens the requested page after the modal event loop returns.
+        if self._allow_settings_close():
+            self.after_close = action
+            super().reject()
 
     def reject(self):
         if self._allow_settings_close(): super().reject()
