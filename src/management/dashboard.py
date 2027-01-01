@@ -76,7 +76,7 @@ def overview(core,c,p):
         from .reviews import query_weekly
         weekly=query_weekly(core,c,{'start':monday.isoformat(),'end':(monday+dt.timedelta(days=6)).isoformat(),'limit':1})
         for entry,source in zip(days,weekly['days']):
-            entry.update(workload=source['workload'],has_plan=source['has_plan'],
+            entry.update(workload=source['workload'],has_plan=source['has_plan'],historical_import=source['historical_import'],
                          attended=source['summary']['attended'],fixed=source['summary']['fixed_scheduled'])
         extra={'workload':daily['workload'],'history':daily['adjustment_history'],
                'terms':terms['items'],'term_scope':scope,'owner_offset':offset,

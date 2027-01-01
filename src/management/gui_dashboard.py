@@ -3,7 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import QDate,QTime,QEvent,Signal,Qt,QTimer
 from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QBoxLayout,QFrame,QScrollArea,QLabel,QLayout,QProgressBar,QPushButton,QGridLayout,QSizePolicy,QComboBox
 from .gui_workspace import plain_label,make_button,clear_layout
-from .gui_charts import CoverageChart
+from .gui_charts import CoverageChart, TaskWeekChart
 from .gui_progress import AnimatedProgressBar
 from .chart_preferences import normalize_chart_preferences
 from .gui_layout import ActionRow, ReadingLabel
@@ -38,6 +38,9 @@ class DashboardPage(QScrollArea):
         self.extras=make_button('日程与警戒')
         self.extras.setCheckable(True)
         self.actions.addWidget(self.extras)
+        self.week_chart = TaskWeekChart()
+        self.week_chart.day_selected.connect(self.open_today)
+        self.body.addWidget(self.week_chart)
         self.priority = QFrame()
         self.priority.setObjectName('PlanCard')
         priority = QGridLayout(self.priority)
@@ -320,6 +323,7 @@ class DashboardPage(QScrollArea):
             self.deadline.setText('有日期待核对' if cats.get('unknown') else '暂无临近截止事项')
 
     def render(self,r):
+        self.week_chart.set_days(r['days'], r.get('date', self.day))
         self.render_priority(r)
         self.term_filter.blockSignals(True)
         while self.term_filter.count()>5:self.term_filter.removeItem(5)

@@ -17,6 +17,37 @@ def entity(core,kind,title='Synthetic',parent=None,data=None,**extra):
 def complete(core,target,result='done',**extra):
     return cmd(core,'set_task_completion',{'target_id':target['id'],'target_version':target['version'],'business_date':DAY,'result':result,**extra})
 
+
+def test_task_state_reads_only_its_own_archived_evidence(tmp_path):
+    import zlib
+    from management.history_archive import archive_history
+    from management.task_views import state
+    core=Core(tmp_path)
+    task=entity(core,'task','Planned',status='done')
+    complete(core,task,'incomplete')
+    for number in range(32):
+        entity(core,'task',f'Unrelated {number}')
+    with core.store.connect() as c:
+        c.execute("UPDATE changes SET created_at='2000-01-01'")
+        assert archive_history(c,100)['changes']>=34
+        inflated=[]
+        def read(blob):
+            if blob is None:return None
+            value=zlib.decompress(blob).decode()
+            inflated.append(value)
+            return value
+        c.create_function('history_text',1,read,deterministic=True)
+        assert state(core,c,task['id'],DAY)=='incomplete'
+        assert state(core,c,task['id'],'2030-01-01')=='done'
+        assert inflated and not any('Unrelated' in v for v in inflated)
+    # Newer explicit changes still take precedence over archived feedback.
+    reopened=cmd(core,'update',{'id':task['id'],'version':task['version'],'patch':{'status':'blocked'}})['entity']
+    with core.store.connect() as c:
+        assert state(core,c,reopened['id'],DAY)=='blocked'
+    complete(core,reopened)
+    assert core.query('task_pool',group='done',date=DAY)['items'][0]['id']==task['id']
+
+
 def test_nested_ownership_is_same_in_plan_workspace_candidates_and_catchup(tmp_path):
     core=Core(tmp_path);course=entity(core,'course','Course name',data={'code':'SC3060'})
     parent=entity(core,'task','Chapter',parent=course['id'])

@@ -8,7 +8,7 @@ from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
+    QScrollArea, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
 )
 from .gui_async import ServiceBridge
 from .gui_gc import install_gui_gc
@@ -203,6 +203,8 @@ class MainWindow(QMainWindow):
         self.bridge.activity.connect(self.activity_changed)
         self.type_map, self.capabilities = {}, {"types": []}
         self.section = "today"
+        self.route_history = []
+        self._returning = False
         self.change_cursor = None
         self.change_epoch = None
         self.poll_pending = self.closed = self.close_requested = False
@@ -224,6 +226,7 @@ class MainWindow(QMainWindow):
         self._sidebar_desired = False
         self._assistants_visible = False
         self._assistant_activity_pending = False
+        self._assistant_activity_again = False
         self._assistant_work_pending = False
         self.codex_connection = CodexConnectionController(data_dir, self, bridge=self.bridge,
             step=desktop_step, automatic=client_factory is None)
@@ -241,8 +244,8 @@ class MainWindow(QMainWindow):
         self.codex_connection.changed.connect(self.show_codex_connection)
         bind_theme(self, self.refresh_global_metrics)
         self.poll = QTimer(self)
-        self.poll.setInterval(5000)
-        self.poll.timeout.connect(self.poll_changes)
+        self.poll.setInterval(1000)
+        self.poll.timeout.connect(self._poll_tick)
         self.load_capabilities()
         self.poll.start()
 
@@ -272,17 +275,47 @@ class MainWindow(QMainWindow):
         self.nav_buttons = {}
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
+        routes = QScrollArea()
+        routes.setFrameShape(QFrame.Shape.NoFrame)
+        routes.setWidgetResizable(True)
+        routes.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        routes.setAccessibleName('页面导航')
+        nav_panel = QWidget()
+        nav_layout = QVBoxLayout(nav_panel)
+        nav_layout.setContentsMargins(0, 0, 0, 0)
+        nav_layout.setSpacing(3)
+        routes.setWidget(nav_panel)
+        side.addWidget(routes, 1)
+        self.nav_scroll = routes
         for key, label in NAVIGATION:
             widget = NavigationButton(label)
-            widget.clicked.connect(lambda _, k=key: self.navigate(k))
+            widget.clicked.connect(lambda _, k=key: self.navigate_day(k))
             widget.setObjectName("Nav")
             widget.setCheckable(True)
             self.nav_group.addButton(widget)
             self.nav_buttons[key] = widget
-            side.addWidget(widget)
-        side.addStretch()
+            nav_layout.addWidget(widget)
+        self.direct_buttons = {}
+        for key, label, callback in (
+            ('daily','每日复盘',lambda:self.open_review(self.selected_date())),
+            ('weekly','每周回顾',lambda:self.open_review(self.selected_date(),'weekly')),
+            ('tasks','全部任务',lambda:self.navigate('tasks')),
+            ('projects','项目与课程',self.open_project),
+            ('week','每周课表',lambda:self.open_timetable(self.selected_date())),
+            ('habits','日常习惯',self.open_habits),
+        ):
+            if key in ('daily','tasks'):
+                nav_layout.addSpacing(10)
+            button = NavigationButton(label)
+            button.clicked.connect(lambda checked=False, action=callback: action())
+            if key not in ('week','habits'):
+                button.setCheckable(True)
+                self.nav_group.addButton(button)
+            nav_layout.addWidget(button)
+            self.direct_buttons[key] = button
+        nav_layout.addStretch()
         from .gui_menu import MenuButton
-        self.tools_button = MenuButton('更多')
+        self.tools_button = MenuButton('更多工具')
         self.tools_button.setAccessibleName('更多操作与使用指南')
         self.tools_menu = QMenu(self.tools_button)
         self.tools_button.setMenu(self.tools_menu)
@@ -307,7 +340,7 @@ class MainWindow(QMainWindow):
         self.route_shortcuts=[]
         for i,(key,label) in enumerate(NAVIGATION,1):
             shortcut=QShortcut(QKeySequence(f'Ctrl+{i}'),self)
-            shortcut.activated.connect(lambda k=key:self.navigate(k))
+            shortcut.activated.connect(lambda k=key:self.navigate_day(k))
             self.route_shortcuts.append(shortcut)
             self.nav_buttons[key].setToolTip(f'{label}  Ctrl+{i}')
         side.addWidget(plain_label("本地保存 · 同一份记录", "SidebarHint"))
@@ -339,19 +372,14 @@ class MainWindow(QMainWindow):
         self.search_symbol = self.search_input.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
         self.search_shortcut = QShortcut(QKeySequence('Ctrl+K'), self)
         self.search_shortcut.activated.connect(self.focus_search)
-        self.context_actions = {}
-        for key,label,callback in [
-                ('daily','每日复盘',lambda:self.open_review(self.today_page.date_iso())),
-                ('manual','详细安排',lambda:self.manual_plan(self.plan_page.day.date().toString('yyyy-MM-dd'))),
-                ('library','全部任务',lambda:self.navigate('tasks')),
-                ('week','每周课表',lambda:self.open_timetable(self.plan_page.day.date().toString('yyyy-MM-dd'))),
-                ('projects','项目与课程',self.open_project),
-                ('weekly','每周回顾',lambda:self.open_review(self.dashboard_page.day or self.today_page.date_iso(),'weekly')),
-                ('back','返回',self.return_to_main)]:
-            button=make_button(label,lambda _checked=False,action=callback:action())
-            button.setObjectName('QuietButton')
-            self.context_actions[key]=button
-            header.addWidget(button)
+        self.context_actions = dict(self.direct_buttons)
+        self.context_actions['library'] = self.direct_buttons['tasks']
+        back = make_button('返回', self.return_to_main)
+        back.setToolTip('返回上一个页面  Alt+←')
+        self.context_actions['back'] = back
+        header.insertWidget(0, back)
+        self.back_shortcut = QShortcut(QKeySequence('Alt+Left'), self)
+        self.back_shortcut.activated.connect(self.return_to_main)
         header.addWidget(self.search_input)
         self.jobs_button = make_button('助手处理记录', self.open_jobs)
         self.jobs_button.hide()
@@ -375,18 +403,21 @@ class MainWindow(QMainWindow):
         self.codex_connection_panel.hide()
         main_layout.addWidget(self.codex_connection_panel)
         self.pages = QStackedWidget()
-        self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.open_plan, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved, on_timetable=self.open_timetable, on_habits=self.open_habits)
+        self.today_page = TodayPage(self.bridge, self, on_plan=self.plan_with_codex, on_manual=self.edit_day, on_review=self.open_review, on_task=self.open_task, on_changed=self.saved, on_timetable=self.open_timetable, on_habits=self.open_habits)
         install_calendar(self.today_page.date)
+        self.today_page.date.dateChanged.connect(self.update_day_title)
         self.today_page.on_owner=self.open_owner
         self.today_page.error.connect(self.show_error)
         self.today_page.review_attention.connect(self.review_attention_changed)
-        self.tasks_page = TasksPage(self.bridge, self, on_task=self.open_task, on_edit=self.edit_entity, on_changed=self.saved, on_plan=self.manual_plan)
+        self.tasks_page = TasksPage(self.bridge, self, on_task=self.open_task, on_edit=self.edit_entity,
+                                    on_changed=lambda r:self.saved(r, refreshed='tasks'), on_plan=self.manual_plan)
         self.tasks_page.error.connect(self.show_error)
         self.workspace_page = WorkspacePage(self.bridge, self, on_create=self.create_entity, on_edit=self.edit_entity, on_changed=self.workspace_changed, on_codex=self.workspace_assistance)
         self.workspace_page.error.connect(self.show_error)
         if hasattr(self.workspace_page, 'sidebar_collapsed_changed'):
             self.workspace_page.sidebar_collapsed_changed.connect(self.save_workspace_sidebar)
-        self.review_page = ReviewPage(self.bridge, self, on_changed=self.saved, on_codex=self.review_handoff)
+        self.review_page = ReviewPage(self.bridge, self, on_changed=lambda r:self.saved(r, refreshed='reviews'),
+                                      on_codex=self.review_handoff)
         self.review_page.has_pending.connect(self.pending_review_changed)
         self.review_page.tabs.currentChanged.connect(self.review_section_changed)
         self.dashboard_page = DashboardPage(self.bridge, self, on_today=self.open_today, on_timetable=self.open_timetable, on_projects=self.open_project, on_task=self.open_task)
@@ -397,6 +428,7 @@ class MainWindow(QMainWindow):
             page.chart_settings_requested.connect(lambda key: self.open_settings(page='显示', chart_key=key))
         from .gui_plan_board import PlanBoard
         self.plan_page=PlanBoard(self.bridge,self)
+        self.context_actions['manual'] = self.plan_page.editor
         self.pages.addWidget(self.today_page)
         self.pages.addWidget(self.plan_page)
         self.pages.addWidget(self.dashboard_page)
@@ -442,7 +474,7 @@ class MainWindow(QMainWindow):
         brand = self.navigation_sidebar.findChild(QLabel, 'Brand')
         scale = current_appearance()['font_size'] / 13
         widths = [max(176,round(145*scale)), *(button.fontMetrics().horizontalAdvance(button.text()) + 76
-                         for button in self.nav_buttons.values())]
+                         for button in (*self.nav_buttons.values(), *self.direct_buttons.values()))]
         if brand is not None:
             widths.append(brand.fontMetrics().horizontalAdvance(brand.text()) + 80)
         widths.extend(button.fontMetrics().horizontalAdvance(button.text()) + 80 + round(12*scale)
@@ -455,8 +487,9 @@ class MainWindow(QMainWindow):
         size = max(18, round(19 * current_appearance()['font_size'] / 13))
         mark = size + 2
         self.brand_icon.setPixmap(symbol_icon('check', color('primary_text'), mark).pixmap(mark, mark))
-        for key, button in self.nav_buttons.items():
-            button.setIcon(symbol_icon({"plan":"tasks","progress":"reviews"}.get(key,key), color('primary') if button.isChecked() else color('muted'), size))
+        icons = {'plan':'edit', 'progress':'reviews', 'daily':'check', 'weekly':'weekly', 'week':'week'}
+        for key, button in (self.nav_buttons | self.direct_buttons).items():
+            button.setIcon(symbol_icon(icons.get(key,key), color('primary') if button.isChecked() else color('muted'), size))
             button.setIconSize(QSize(size, size))
         self.tools_button.setIcon(symbol_icon('more',color('muted'),size))
         self.settings_button.setIcon(symbol_icon('settings',color('muted'),size))
@@ -612,42 +645,129 @@ class MainWindow(QMainWindow):
             self.show_error(error)
         self.bridge.command('settings', {'settings': {'appearance': {'workspace_sidebar_collapsed': wanted}}}, saved, failed)
 
+    def _route_key(self):
+        if self.section == 'reviews':
+            return 'weekly' if self.review_page.tabs.currentIndex() == 1 else 'daily'
+        return 'progress' if self.section == 'dashboard' else self.section
+
+    def _route_scroll(self):
+        return {'today': self.today_page.scroll, 'plan': self.plan_page.tasks,
+                'dashboard': self.dashboard_page, 'tasks': self.tasks_page.items,
+                'projects': self.workspace_page.scroll,
+                'reviews': self.review_page.week_scroll if self.review_page.tabs.currentIndex()
+                           else self.review_page.scroll}[self.section].verticalScrollBar()
+
+    def _remember_route(self, key, scroll):
+        if not self._returning:
+            self.route_history.append((key, self.selected_date(), scroll.value()))
+            del self.route_history[:-32]
+
     def _select_route(self,section):
+        if section != self.section:
+            self._remember_route(self._route_key(), self._route_scroll())
         self.section=section
         parent=PARENTS[section]
         if section=='reviews' and self.review_page.tabs.currentIndex()==1:
             parent='progress'
         self.main_section=parent
-        self.nav_buttons[parent].setChecked(True)
+        routes = self.nav_buttons | self.direct_buttons
+        current = routes[self._route_key()]
+        current.setChecked(True)
+        self.nav_scroll.ensureWidgetVisible(current, 0, 4)
         self.refresh_navigation_icons()
-        actions={'today':('daily',),'plan':('manual','week','library'),'dashboard':('projects','weekly')}
-        for name,button in self.context_actions.items():
-            button.setVisible(name in actions.get(section,('back',)))
-        self.context_actions['back'].setText('返回'+dict(NAVIGATION)[parent])
+        back = self.context_actions['back']
+        back.setVisible(bool(self.route_history))
+        self.back_shortcut.setEnabled(bool(self.route_history))
+        if self.route_history:
+            previous = routes[self.route_history[-1][0]].text().split('  ')[0]
+            back.setText('‹ 返回' + previous)
+            back.setAccessibleName('返回' + previous)
         title,description=TITLES[section]
+        if section == 'reviews':
+            title = current.text().removesuffix('  ·')
         self.page_title.setText(title)
+        self.update_day_title()
         self.page_subtitle.setText(description)
         self.page_title.setToolTip(description)
         self.page_title.setAccessibleDescription(description)
         self.pages.setCurrentWidget({'dashboard':self.dashboard_page,'today':self.today_page,
             'plan':self.plan_page,'tasks':self.tasks_page,'projects':self.workspace_page,'reviews':self.review_page}[section])
 
+    def update_day_title(self, *_):
+        if self.section == 'today':
+            today = self.today_page.date.date() == self._calendar_day
+            self.page_title.setText('今天的计划' if today else '当天计划')
+
+    def selected_date(self):
+        day = None
+        if self.section == 'today':
+            day = self.today_page.date_iso()
+        elif self.section == 'plan':
+            day = self.plan_page.day.date().toString('yyyy-MM-dd')
+        elif self.section == 'dashboard':
+            day = self.dashboard_page.requested_day or self.dashboard_page.day
+        elif self.section == 'reviews':
+            day = self.review_page.date_editor.date().toString('yyyy-MM-dd')
+        elif self.route_history:
+            day = self.route_history[-1][1]
+        return day or self._calendar_day.toString('yyyy-MM-dd')
+
+    def navigate_day(self, section):
+        """Keep a date selected in one daily view when switching to another."""
+        day = self.selected_date()
+        if section == 'plan':
+            return self.open_plan(day)
+        if section == 'today':
+            return self.open_today(day)
+        if section == 'progress':
+            self.dashboard_page.requested_day = None if day == self._calendar_day.toString('yyyy-MM-dd') else day
+        self.navigate(section)
+
     def navigate(self, section):
         section={'progress':'dashboard'}.get(section,section)
         if section not in PARENTS:
             return
-        if section=='tasks':
+        if section=='tasks' and not self._returning:
             self.tasks_page.show_capture()
         self._select_route(section)
         self.notice.hide()
         self.refresh()
 
-    def review_section_changed(self,*_):
+    def review_section_changed(self, index):
         if self.section=='reviews':
+            # A date selected inside the weekly chart opens the daily tab.
+            # Preserve the source week before its date editor is updated.
+            previous = self.review_page.scroll if index else self.review_page.week_scroll
+            self._remember_route('daily' if index else 'weekly', previous.verticalScrollBar())
             self._select_route('reviews')
 
     def return_to_main(self):
-        self.navigate(self.main_section)
+        if not self.route_history:
+            return
+        key, day, position = self.route_history.pop()
+        self._returning = True
+        try:
+            if key in ('daily','weekly'):
+                self.open_review(day,key)
+            elif key=='today':
+                self.open_today(day)
+            elif key=='plan':
+                self.open_plan(day)
+            else:
+                if key=='progress':
+                    self.dashboard_page.requested_day = None if day==self._calendar_day.toString('yyyy-MM-dd') else day
+                    self.dashboard_page.restore_scroll = position
+                self.navigate(key)
+        finally:
+            self._returning = False
+        bar = self._route_scroll()
+        bar.setValue(position)
+        # Rebuilt lists settle after the service response. Don't scroll a page
+        # the user has since left, or override their next navigation.
+        if key == 'plan':
+            self.plan_page.restore_scroll = position
+        elif key == 'today':
+            self.today_page.restore_scroll = position
 
     def show_intro(self):
         self.navigate('today')
@@ -682,25 +802,38 @@ class MainWindow(QMainWindow):
     def edit_entity(self, entity):
         EntityForm(self.bridge, self.restricted_capabilities([entity["type"]]), self, entity=entity, on_saved=self.saved).exec()
 
-    def saved(self, receipt=None):
+    def saved(self, receipt=None, *, refreshed=None):
         self.notice.hide()
         self.statusBar().showMessage("记录已更新。", 4500)
         summary = (receipt or {}).get("result", {}).get("summary")
         if self.section == "reviews" and summary:
             self.review_attention = summary.get("unreported", 0) > 0
             self.update_review_indicator()
-        self.refresh()
+        if self.section != refreshed:
+            self.refresh()
 
     def workspace_changed(self, receipt=None):
         self.notice.hide()
         self.statusBar().showMessage("整理已保存。", 4500)
 
+    def edit_day(self, date):
+        if (self.today_page.review_result or {}).get('has_plan'):
+            self.open_plan(date)
+        else:
+            self.manual_plan(date)
+
     def open_plan(self,date):
-        self.plan_page.day.setDate(QDate.fromString(date,'yyyy-MM-dd'))
-        self.navigate('plan')
+        selected = QDate.fromString(date,'yyyy-MM-dd')
+        self._select_route('plan')
+        self.notice.hide()
+        if self.plan_page.day.date() != selected and not self.plan_page.pending_writes():
+            self.plan_page.day.setDate(selected)  # changed_day issues the only read
+        else:
+            self.refresh()
 
     def open_today(self, date):
-        self.navigate('today')
+        self._select_route('today')
+        self.notice.hide()
         self.today_page.set_date(date)
 
     def open_all_tasks(self):
@@ -740,9 +873,11 @@ class MainWindow(QMainWindow):
         self.bridge.query("get", loaded, self.show_error, id=identifier)
 
     def open_review(self, date, mode="daily"):
-        self._select_route('reviews')
-        self.review_page.set_date(date)
         self.review_page.tabs.setCurrentIndex(1 if mode == "weekly" else 0)
+        if self.section != 'reviews':
+            self._select_route('reviews')
+        self.notice.hide()
+        self.review_page.set_date(date)
 
     def pending_review_changed(self, pending):
         self.review_pending = bool(pending)
@@ -856,21 +991,30 @@ class MainWindow(QMainWindow):
             dialog.deleteLater()
 
     def refresh_assistant_activity(self):
-        if self.closed or self._assistant_activity_pending:
+        if self.closed:
+            return
+        if self._assistant_activity_pending:
+            self._assistant_activity_again = True
             return
         self._assistant_activity_pending = True
-        def loaded(result):
+        def finish():
             self._assistant_activity_pending = False
+            if self._assistant_activity_again:
+                self._assistant_activity_again = False
+                self.refresh_assistant_activity()
+        def loaded(result):
             if self.closed:
+                finish()
                 return
             active, awaiting = result['active'], result['awaiting_review']
             self.today_page.set_changes(result.get('changes',[]),self.open_change)
             self._assistant_work_pending = bool(active or awaiting)
             self.jobs_button.setText(f'助手：{active} 项处理中 · {awaiting} 项待核对' if active or awaiting else '助手处理记录')
             self.jobs_button.setVisible(self._assistant_work_pending)
+            finish()
         def failed(_error):
-            self._assistant_activity_pending = False
             # An optional status read must not interrupt manual work.
+            finish()
         self.bridge.query('assistant_activity', loaded, failed)
 
     def open_change(self, identifier):
@@ -941,6 +1085,12 @@ class MainWindow(QMainWindow):
         self.background_notice.setText('\n'.join(messages))
         self.background_notice.setVisible(bool(messages))
 
+    def _poll_tick(self):
+        interval = 1000 if self.isVisible() and not self.isMinimized() else 5000
+        if self.poll.interval() != interval:
+            self.poll.setInterval(interval)
+        self.poll_changes()
+
     def poll_changes(self):
         if self.closed or self.poll_pending or not self.type_map or self.change_cursor is None:
             return
@@ -966,7 +1116,9 @@ class MainWindow(QMainWindow):
             if result.get("items") or result.get("reset_required") or clock_changed and self.section in {"dashboard", "today", "tasks", "plan"}:
                 if result.get("reset_required") or any(item.get("action")=="settings" for item in result.get("items",[])):
                     self.load_display_preferences()
-                self.refresh()
+                if (clock_changed or result.get('reset_required') or self.section != 'today'
+                        or self.today_page.displayed_snapshot != (result.get('epoch'),result.get('revision'))):
+                    self.refresh()
                 self.refresh_assistant_activity()
         def failed(error):
             self.poll_pending = False

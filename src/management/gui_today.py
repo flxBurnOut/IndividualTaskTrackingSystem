@@ -93,6 +93,8 @@ class TodayPage(QWidget):
         self.review_saving = False
         self.review_uncertain = False
         self.review_submission = None
+        self.restore_scroll = None
+        self.displayed_snapshot = None
         self.quick_pending = self.quick_uncertain = self.join_pending = self.join_uncertain = False
         self.quick_submission = self.join_submission = self.join_target = None
         self.quick_day = None
@@ -140,7 +142,9 @@ class TodayPage(QWidget):
         today_button = make_button("回到今天", lambda: self.date.setDate(business_clock(self.business_timezone)[0]))
         row.addWidget(today_button)
         from .gui_menu import MenuButton
-        self.manual_button = make_button('调整计划',lambda:self.on_manual(self.date_iso()) if self.on_manual else None)
+        self.manual_button = make_button('创建计划',lambda:self.on_manual(self.date_iso()) if self.on_manual else None, True)
+        self.review_button = make_button('每日复盘',lambda:self.on_review(self.date_iso()) if self.on_review else None)
+        self.review_button.setVisible(bool(on_review))
         self.pick_button = make_button('加入已有任务',self.pick_task)
         self.day_button = MenuButton('当天操作')
         from PySide6.QtWidgets import QMenu
@@ -153,7 +157,7 @@ class TodayPage(QWidget):
         self.plan_button.setVisible(False)
         self.habits_button=menu.addAction('日常习惯',lambda:on_habits() if on_habits else None)
         self._date_controls=[previous,self.date,following,today_button]
-        self._plan_controls=[self.manual_button,self.pick_button,self.day_button]
+        self._plan_controls=[self.manual_button,self.pick_button,self.review_button,self.day_button]
         for widget in self._plan_controls:row.addWidget(widget)
         outer.addWidget(self.compact_controls)
         self.expanded=set()
@@ -224,6 +228,10 @@ class TodayPage(QWidget):
         side.addWidget(self.changes_box)
         side.addWidget(self.attention_box)
 
+        from .gui_charts import TaskWeekChart
+        self.week_chart = TaskWeekChart()
+        self.week_chart.day_selected.connect(self.set_date)
+        self.side_layout = side
         self.columns = QGridLayout()
         self.columns.setHorizontalSpacing(14)
         self.columns.setVerticalSpacing(14)
@@ -300,6 +308,16 @@ class TodayPage(QWidget):
         if wide == self._wide_columns: return
         self._wide_columns = wide
         self.update_risk()
+        # Keep the first task at the top in wide windows. A single-column
+        # view keeps the week picker above the schedule, within easy reach.
+        shown = not self.week_chart.isHidden()
+        if wide:
+            self.body.removeWidget(self.week_chart)
+            self.side_layout.insertWidget(0, self.week_chart)
+        else:
+            self.side_layout.removeWidget(self.week_chart)
+            self.body.insertWidget(0, self.week_chart)
+        self.week_chart.setVisible(shown)
         self.columns.removeWidget(self.action_column)
         self.columns.removeWidget(self.reminder_column)
         self.columns.addWidget(self.action_column, 0, 0, alignment=Qt.AlignmentFlag.AlignTop)
@@ -350,9 +368,17 @@ class TodayPage(QWidget):
         self.update_date_heading()
         self.generation += 1
         generation = self.generation
+        self.displayed_snapshot = None
+        snapshots = []
         day = self.date_iso()
         if self.warning_date != day:
             self.expanded.clear()
+            self.restore_scroll = None
+            self.manual_button.setText('安排计划')
+            if not self.review_uncertain and not self.review_saving:
+                self.review_note.hide()
+            self.week_chart.hide()
+            self.scroll.verticalScrollBar().setValue(0)
             self.warning_date, self.warning_offset = day, 0
             self.tasks_offset = 0
             self.past_warning_offset = 0; self.past_warnings = None; self.past_expanded = self.warning_category.currentData() == 'past'
@@ -371,7 +397,7 @@ class TodayPage(QWidget):
             needs_review = not result.get("can_review", self.has_plan) or (result.get("summary") or {}).get("pending_review", (result.get("summary") or {}).get("unreported", 0)) > 0
             self.business_timezone = result.get('timezone',self.business_timezone)
             self.review_attention.emit(needs_review and self.date.date() <= business_clock(self.business_timezone)[0])
-            self.manual_button.setText('调整计划' if self.has_plan else '安排这天')
+            self.manual_button.setText('调整计划' if self.has_plan else '创建计划')
             self.plan_button.setText("请助手调整" if self.has_plan else "请助手给建议")
             self.plan_button.setVisible(self.assistants_visible)
             self.render_plan(result)
@@ -399,11 +425,49 @@ class TodayPage(QWidget):
             if not self.dead and generation==self.generation:
                 self.habits_button.setStatusTip(result['summary_text'])
                 self.habits_button.setToolTip(result.get('gap') or '查看实际作用、启用状态和下次触发时间。')
-        self.bridge.query('habits_overview',habits_loaded,failed,compact=True)
-        self.bridge.query("daily_tasks", tasks_loaded, failed, date=day, limit=10, offset=self.tasks_offset)
-        self.bridge.query("daily_review", review_loaded, failed, date=day)
-        self.bridge.query("today", today_loaded, failed, date=day)
-        self.bridge.query("warnings", warnings_loaded, failed, date=day, limit=5, offset=self.warning_offset, group="all", category=self.warning_category.currentData())
+                if self.restore_scroll is not None:
+                    position, self.restore_scroll = self.restore_scroll, None
+                    QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(position)
+                                      if not self.dead and generation == self.generation else None)
+        def week_loaded(result):
+            if not self.dead and generation == self.generation:
+                self.week_chart.set_days(result.get('days', []), day)
+        def week_failed(error):
+            if not self.dead and generation == self.generation:
+                self.week_chart.hide()
+                failed(error)
+        # A poll may observe our own save immediately after these reads. Only
+        # skip repainting if every panel rendered the same complete revision.
+        monday = self.date.date().addDays(1-self.date.date().dayOfWeek())
+        panels = (
+            ('daily_review', review_loaded, failed, dict(date=day)),
+            ('weekly_review', week_loaded, week_failed, dict(start=monday.toString('yyyy-MM-dd'),
+                         end=monday.addDays(6).toString('yyyy-MM-dd'), limit=1)),
+            ('daily_tasks', tasks_loaded, failed, dict(date=day, limit=10, offset=self.tasks_offset)),
+            ('today', today_loaded, failed, dict(date=day)),
+            ('warnings', warnings_loaded, failed, dict(date=day, limit=5, offset=self.warning_offset,
+                         group='all', category=self.warning_category.currentData())),
+            ('habits_overview', habits_loaded, failed, dict(compact=True)),
+        )
+        for name, render, on_error, params in panels:
+            def loaded(result, render=render):
+                if self.dead or generation != self.generation:
+                    return
+                render(result)
+                if generation == self.generation and 'epoch' in result and 'revision' in result:
+                    snapshots.append((result['epoch'], result['revision']))
+                    if len(snapshots) == len(panels) and len(set(snapshots)) == 1:
+                        self.displayed_snapshot = snapshots[0]
+            self.bridge.query(name, loaded, on_error, **params)
+
+    def notify_saved(self, receipt):
+        # The shell normally refreshes the active page. Standalone views still
+        # need a refresh, but must not enqueue another copy of every query.
+        generation = self.generation
+        if self.on_changed:
+            self.on_changed(receipt)
+        if not self.dead and self.generation == generation:
+            self.refresh()
 
     def request_plan(self):
         if self.on_plan:
@@ -496,7 +560,7 @@ class TodayPage(QWidget):
             if self.dead or target is not self.join_target: return
             plan = snapshot.get('plan') or {}
             if plan.get('mode') == 'rest':
-                self._join_failed({'code': 'rest_plan', 'message': '这一天设为休息日。可打开详细安排核对；休息设置未改变。'}); return
+                self._join_failed({'code': 'rest_plan', 'message': '这一天设为休息日。可打开“编辑计划”核对，休息设置未改变。'}); return
             payload = {'date': day, 'target_id': target['task']['id'], 'plan_id': plan.get('id'), 'plan_version': plan.get('version')}
             self.join_submission = self._submission('add_to_plan', payload, snapshot)
             self._send_join()
@@ -516,8 +580,8 @@ class TodayPage(QWidget):
             self.quick_retry.hide(); self.quick_keep.hide(); self.quick_open.hide()
             if not self.quick_input.text().strip():self.capture_action.setChecked(False)
             self.quick_note.setText(('已在 ' if (receipt.get('result') or {}).get('reused') else '已加入 ') + day + ' 的安排。')
-            self._capture_controls(); self.refresh()
-            if self.on_changed: self.on_changed(receipt)
+            self._capture_controls()
+            self.notify_saved(receipt)
         self._send(submission, saved, self._join_failed)
 
     def _join_failed(self, error, *, before_write=False):
@@ -555,8 +619,8 @@ class TodayPage(QWidget):
         if groups and (len(groups)>1 or groups[0][0]!='可自主安排'):
             self.plan_layout.addWidget(self._reading_label(summary_text(groups),'Body'))
         if empty:
-            self.plan_layout.addWidget(self._reading_label("这一天还没有安排任务","CardTitle"))
-            self.plan_layout.addWidget(self._reading_label("点“加入已有任务”也能找到未填写日期的任务。","Quiet"))
+            self.plan_layout.addWidget(self._reading_label("这一天还没有计划","CardTitle"))
+            self.plan_layout.addWidget(self._reading_label("点“创建计划”选择任务和安排顺序，或直接加入已有任务。","Quiet"))
             actions=[make_button('手动添加任务',lambda:self.capture_action.setChecked(True))]
             if self.assistants_visible:actions.append(make_button('请助手给建议',self.request_plan))
             self._compact_actions(self.plan_layout,actions)
@@ -676,8 +740,7 @@ class TodayPage(QWidget):
             if self.dead: return
             self.review_saving = self.review_uncertain = False; self.review_submission = None
             self.review_note.setText('已保存 ' + submission['payload']['date'] + ' 的实际结果。'); self.review_retry.hide()
-            self.refresh()
-            if self.on_changed: self.on_changed(receipt)
+            self.notify_saved(receipt)
         def failed(error):
             if self.dead: return
             self.review_saving = False; self.review_uncertain = self._unknown(error, self.review_uncertain)
@@ -769,7 +832,7 @@ class TodayPage(QWidget):
 
     def open_recurring(self, anchor):
         from .gui_recurring import RecurringDialog
-        dialog = RecurringDialog(self.bridge, anchor, self, lambda receipt: (self.refresh(), self.on_changed(receipt) if self.on_changed else None))
+        dialog = RecurringDialog(self.bridge, anchor, self, self.notify_saved)
         self.dialogs.append(dialog); dialog.finished.connect(lambda _: self.dialogs.remove(dialog) if dialog in self.dialogs else None); dialog.open()
 
     def warning_card(self, item, past=False):

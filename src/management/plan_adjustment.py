@@ -53,7 +53,7 @@ def board(core,c,p):
         item['movable']=(ident in index and ident not in locked and item.get('target_type')=='task'
                          and not item.get('reported') and not item.get('target_archived'))
     waiting=task_pool(core,c,{'group':'waiting','sort':'due','limit':10,'date':day,'offset':p.get('offset',0)})
-    return {'date':day,'plan':review['plan'],'items':review['items'],'timezone':review['timezone'],
+    return {'date':day,'plan':review['plan'],'items':review['items'],'timezone':review['timezone'],'workload':review['workload'],
             'continuations':review['continuations'],'load':load(rows,ctx['capacity_minutes']),
             'unknowns':len(ctx['unknowns']), 'waiting':waiting}
 

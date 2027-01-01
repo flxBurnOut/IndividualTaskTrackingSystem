@@ -1,9 +1,9 @@
 """Small native charts with explicit denominators and separate unknown coverage."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRectF, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractButton, QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from .gui_theme import color, LIGHT
 from .gui_progress import ProgressReveal, progress_brush
@@ -47,6 +47,120 @@ def display_segments(summary):
         # An attendance result is a chart series, not a destructive action.
         if row['color'] == 'danger':row['color'] = 'chart_absent'
     return rows
+
+
+class TaskDayButton(QAbstractButton):
+    """One keyboard-accessible day. The track is the number of planned tasks."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.day = self.label = self.value = ''
+        self.total = self.done = 0
+        self.selected = False
+
+    def sizeHint(self):
+        return QSize(78, self.fontMetrics().height() * 2 + 54)
+
+    def set_day(self, entry, selected):
+        self.day = entry['date']
+        self.selected = selected == self.day
+        date = QDate.fromString(self.day, 'yyyy-MM-dd')
+        self.label = '周' + '一二三四五六日'[date.dayOfWeek()-1] + ' ' + date.toString('M/d')
+        workload = entry['workload']
+        self.total, self.done = workload['total'], workload['done']
+        if self.total:
+            self.value = f'{self.done}/{self.total}'
+            detail = (f'完成 {self.done} / {self.total} 项，未反馈 {workload["unreported"]} 项，'
+                      f'明确未完成 {workload["incomplete"]} 项，其他反馈 {workload.get("other_reported",0)} 项')
+        else:
+            self.value = '空计划' if entry['has_plan'] else '无计划'
+            detail = self.value + '，不计算完成率'
+        if entry.get('historical_import'):
+            detail += '，历史记录覆盖不完整'
+        self.setAccessibleName(f'{self.day}，{detail}。查看当天计划')
+        self.setToolTip(self.accessibleName())
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.day:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        if self.selected or self.underMouse() or self.hasFocus():
+            painter.setBrush(QColor(color('selection' if self.selected else 'hover')))
+            painter.setPen(QPen(QColor(color('focus')), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(QRectF(1, 1, w-2, h-2), 8, 8)
+        line = self.fontMetrics().height()
+        width = min(32, w * .50)
+        track = QRectF((w-width)/2, line+9, width, h-line*2-18)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color('chart_track')))
+        if self.total:
+            painter.drawRoundedRect(track, 4, 4)
+            if self.done:
+                fill = QRectF(track)
+                fill.setTop(track.bottom() - max(2, track.height()*self.done/self.total))
+                painter.setBrush(progress_brush(fill, 'done'))
+                painter.drawRoundedRect(fill, 4, 4)
+        else:
+            painter.fillRect(QRectF(track.left(), track.bottom()-2, width, 2), QColor(color('chart_grid')))
+        painter.setPen(QColor(color('selection_text' if self.selected else 'muted')))
+        align = Qt.AlignmentFlag.AlignCenter
+        label = self.label if self.fontMetrics().horizontalAdvance(self.label) <= w-4 else self.label.split()[0]
+        for value, y in ((label, 5), (self.value, h-line-5)):
+            font = self.font()
+            font.setBold(self.selected or (value == self.value and bool(self.total)))
+            painter.setFont(font)
+            measured = painter.fontMetrics().horizontalAdvance(value)
+            if measured > w-4:
+                font.setPixelSize(max(9, int(painter.fontMetrics().height()*.75*(w-4)/measured)))
+                painter.setFont(font)
+            painter.drawText(QRectF(0, y, w, line), align, value)
+
+
+class TaskWeekChart(QFrame):
+    """Shared daily plan totals, excluding attendance and unscheduled tasks."""
+    day_selected = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName('PlanCard')
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 9, 14, 8)
+        layout.setSpacing(4)
+        top = QHBoxLayout()
+        title = QLabel('每日完成进度')
+        title.setObjectName('SectionHeading')
+        top.addWidget(title)
+        self.caption = QLabel()
+        self.caption.setObjectName('Quiet')
+        self.caption.setWordWrap(True)
+        self.caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.caption, 1)
+        layout.addLayout(top)
+        row = QHBoxLayout()
+        row.setSpacing(3)
+        self.buttons = [TaskDayButton(self) for _ in range(7)]
+        for button in self.buttons:
+            button.clicked.connect(lambda checked=False, b=button: self.day_selected.emit(b.day))
+            row.addWidget(button, 1)
+        layout.addLayout(row)
+        self.hide()
+
+    def set_days(self, days, selected):
+        if len(days) != 7 or not all('workload' in d for d in days) or selected not in {d['date'] for d in days}:
+            self.hide()
+            return
+        for button, entry in zip(self.buttons, days):
+            button.set_day(entry, selected)
+        note = '已完成 / 计划任务 · 点击日期查看'
+        if any(d.get('historical_import') for d in days):
+            note += ' · 历史记录不完整'
+        self.caption.setText(note)
+        self.show()
 
 
 class CoverageBar(QWidget):

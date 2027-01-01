@@ -50,10 +50,10 @@ def install_main_tutorials(window):
     manager.watch('today', today, lambda: [
         TourStep(today.date, '先确认要安排的日期', '切换日期后，这里会显示那一天的计划与固定安排。可以补记过去，也可以提前安排。'),
         TourStep(today.pick_button, '加入已有任务', '选择已记录的任务即可加入当天。需要手动录入时，在当天操作里展开输入框。'),
-        TourStep(lambda: first_visible(*today.plan_box.findChildren(QPushButton, 'ReviewChoice'), today.manual_button), '在当天安排中记录实际结果', '有当天安排后，点击完成或其他反馈会立即保存，并同步到复盘；请按实际情况选择。还没有计划时，可以先“安排这一天”。'),
-        TourStep(window.nav_buttons['plan'], '调整计划', '从计划查看每周课表、已有任务和详细安排。用 Ctrl+1、2、3 可切换三个主入口。'),
-        TourStep(window.nav_buttons['progress'], '查看进度', '从进度进入项目与课程或打开每周回顾。'),
-        TourStep(window.tools_button, '更多操作', '这里保留新建、日常习惯、助手、数据备份、版本更新与使用指南。Ctrl+K 可以搜索事项。'),
+        TourStep(lambda: first_visible(*today.plan_box.findChildren(QPushButton, 'ReviewChoice'), today.manual_button), '跟进当天计划', '没有计划时点“创建计划”。按实际情况点“完成”或“未完成”，保存后当天数字和周图会一起更新。点“每日复盘”可补录或更正。'),
+        TourStep(window.nav_buttons['plan'], '调整计划', '点“编辑计划”安排任务，或直接调整顺序、日期和估时。点“查看与跟进”回到当天。'),
+        TourStep(window.nav_buttons['progress'], '查看进度', '点“每日完成进度”中的日期可查看当天计划。这里也能进入项目、课程和每周回顾。'),
+        TourStep(window.tools_button, '切换页面与返回', '复盘、回顾、全部任务、项目与课程、课表和习惯都在左侧。点左上角的返回按钮或按 Alt+← 回到上一页。新建、助手和备份在更多工具里。'),
     ], host=window, ready=ready)
     board=window.plan_page
     manager.watch('schedule',board,lambda:[

@@ -8,6 +8,7 @@ from .gui_layout import ActionRow, ReadingLabel
 from .gui_schedule import business_clock
 from .gui_workspace_widgets import make_button
 from .gui_write_state import ReceiptWrite
+from .review_display import RESULT_LABELS
 
 
 def day_text(date):
@@ -178,6 +179,7 @@ class PlanBoard(QWidget):
         self.host=parent
         self.generation=0
         self.offset=0
+        self.restore_scroll=None
         self.value=None
         self.last_move=None
         self.write=ReceiptWrite(bridge)
@@ -187,12 +189,15 @@ class PlanBoard(QWidget):
         dates=ActionRow()
         self.day=date_field(parent._calendar_day)
         self.day.setAccessibleName('计划日期')
+        self.editor = make_button('创建计划', lambda: self.host.manual_plan(day_text(self.day.date())), True)
+        self.follow = make_button('查看与跟进', lambda: self.host.open_today(day_text(self.day.date())))
+        self.review = make_button('每日复盘', lambda: self.host.open_review(day_text(self.day.date())))
         self.undo_button=make_button('撤销上次调整',self.undo)
         self.undo_button.hide()
         for widget in (make_button('‹',lambda:self.day.setDate(self.day.date().addDays(-1))),
                        self.day,make_button('›',lambda:self.day.setDate(self.day.date().addDays(1))),
                        make_button('今天',lambda:self.day.setDate(business_clock(self.host._business_timezone)[0])),
-                       self.undo_button):
+                       self.editor, self.follow, self.review, self.undo_button):
             dates.addWidget(widget)
         root.addWidget(dates)
         self.summary=ReadingLabel('','SectionHeading')
@@ -265,7 +270,9 @@ class PlanBoard(QWidget):
 
     def changed_day(self,*_):
         self.offset=0
+        self.restore_scroll=None
         self.value=None
+        self.editor.setText('安排计划')
         self.buttons()
         self.refresh()
 
@@ -276,6 +283,7 @@ class PlanBoard(QWidget):
     def buttons(self,*_):
         ready=bool(self.value and not self.pending_writes())
         for w in self.actions:w.setEnabled(ready)
+        self.editor.setEnabled(ready)
         self.day.setEnabled(not self.pending_writes())
         self.undo_button.setEnabled(ready)
         if ready:
@@ -309,6 +317,9 @@ class PlanBoard(QWidget):
             if self.value and self.value['epoch']!=value['epoch']:self.last_move=None
             self.value=value
             self.render()
+            if self.restore_scroll is not None:
+                self.tasks.verticalScrollBar().setValue(self.restore_scroll)
+                self.restore_scroll = None
         def failed(error):
             if self.generation==generation and not self.host.closed:
                 self.value=None
@@ -318,6 +329,7 @@ class PlanBoard(QWidget):
 
     def render(self):
         value=self.value
+        self.editor.setText('编辑计划' if value['plan'] else '创建计划')
         self.summary.setText(load_text(value['load'])+('  ·  休息日' if (value['plan'] or {}).get('mode')=='rest' else ''))
         load=value['load']
         self.capacity_bar.setVisible(bool(load['capacity']) and not load['missing'])
@@ -331,7 +343,9 @@ class PlanBoard(QWidget):
         self.fixed.setText('\n'.join(lines) or '没有已确认的固定时段')
         self.fixed_scroll.setFixedHeight(min(110,max(42,(len(lines) or 1)*self.fontMetrics().height()+18)))
         tasks=[item for item in value['items'] if not item.get('fixed_schedule')]
-        self.tasks_heading.setText('当天顺序' if tasks else ('计划中暂无任务' if value['plan'] else '尚无计划'))
+        workload=value.get('workload')
+        self.tasks_heading.setText((f"当天计划  ·  完成 {workload['done']} / {workload['total']}" if workload else '当天顺序')
+                                   if tasks else ('计划中暂无任务' if value['plan'] else '尚无计划'))
         self.waiting_heading.setText(f"未排入这天  {value['waiting']['total']} 项")
         for widget,rows,key in ((self.tasks,tasks,'target_id'),(self.waiting,value['waiting']['items'],'id')):
             previous=(self.selected(widget) or {}).get(key)
@@ -345,7 +359,9 @@ class PlanBoard(QWidget):
                 if key=='target_id':
                     title=f'{index+1}.  '+title
                     if item.get('start'):meta.insert(0,item['start']+'–'+item['end'])
-                    if not item['movable']:meta.append('保留原安排')
+                    result = item.get('result') or item.get('raw_result')
+                    meta.append(RESULT_LABELS.get(result, '已反馈') if item.get('reported') else '未反馈')
+                    if not item['movable'] and not item.get('reported'):meta.append('保留原安排')
                 elif item['data'].get('due_date'):meta.append('截止 '+item['data']['due_date'])
                 line=QListWidgetItem(title+'\n'+'  ·  '.join(meta))
                 line.setToolTip(title)

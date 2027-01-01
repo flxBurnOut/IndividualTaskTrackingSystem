@@ -997,7 +997,12 @@ def test_three_routes_six_creation_types_and_secondary_views(app_v2, shell):
     assert shell.section=='reviews' and shell.main_section=='progress'
     shell.review_page.tabs.setCurrentIndex(0)
     assert shell.main_section=='today'
+    assert shell.direct_buttons['daily'].isChecked()
     shell.context_actions['back'].click()
+    assert shell.direct_buttons['weekly'].isChecked()
+    shell.context_actions['back'].click()
+    assert shell.section=='dashboard'
+    shell.nav_buttons['today'].click()
     assert shell.section=='today'
     wait(app_v2,lambda:not shell.bridge.callbacks)
     assert [action.text() for action in shell.create_menu.actions()] == ["任务", "项目", "课程", "活动", "分类", "目标"]
@@ -1089,6 +1094,192 @@ def test_close_during_quick_capture_failure_preserves_input(app_v2, shell, monke
         # fails before the callback runs, then let the original failure surface.
         shell.tasks_page.quick_pending = False
         shell.tasks_page.quick_input.clear()
+
+
+@pytest.mark.parametrize('entry', ['today', 'plan'])
+def test_create_plan_from_visible_date_and_follow_without_retyping(app_v2, shell, monkeypatch, entry):
+    from management.gui_plan_dialog import PlanDialog
+    shell.poll.stop()
+    shell.onboarding.set_automatic(False)
+    client = Client(shell.data_dir, autostart=False)
+    day = '2031-04-10'
+    task = create(client,'task','核对练习清单',{'completion_gate':'核对所有题号'})
+    # Only replace the nested modal loop. The real editor loads, saves and
+    # accepts through the same service as the rest of this window.
+    editors = []
+    def show_editor(dialog):
+        editors.append(dialog)
+        dialog.open()
+    monkeypatch.setattr(PlanDialog,'exec',show_editor)
+    if entry == 'today':
+        shell.open_today(day)
+        button = shell.today_page.manual_button
+    else:
+        shell.open_plan(day)
+        button = shell.plan_page.editor
+    wait(app_v2,lambda:not shell.bridge.callbacks and not shell.page_transition.is_active())
+    assert button.text()=='创建计划' and button.isVisible() and button.isEnabled()
+    button.click()
+    dialog, = editors
+    wait(app_v2,lambda:not shell.bridge.callbacks and dialog.can_edit())
+    assert dialog.date.date().toString('yyyy-MM-dd')==day
+    dialog.mode.setCurrentIndex(dialog.mode.findData('no_precise_time'))
+    dialog.candidates.topLevelItem(0).child(0).setCheckState(0,Qt.CheckState.Checked)
+    dialog.add_candidate_button.click()
+    assert dialog.table.rowCount()==1
+    save = dialog.buttons.button(QDialogButtonBox.StandardButton.Save)
+    wait(app_v2,lambda:not shell.bridge.callbacks and save.isEnabled())
+    save.click()
+    wait(app_v2,lambda:not shell.bridge.callbacks)
+    assert not dialog.isVisible()
+    if entry=='plan':
+        shell.plan_page.follow.click()
+        wait(app_v2,lambda:not shell.bridge.callbacks)
+    assert shell.today_page.review_result['items'][0]['target_id']==task['id']
+    assert shell.selected_date()==day and shell.today_page.manual_button.text()=='调整计划'
+    assert client.query('list',type='task')['total']==1
+    assert client.query('list',type='feedback')['total']==0
+
+
+def test_direct_sidebar_and_back_follow_the_actual_route(app_v2, shell):
+    shell.poll.stop()
+    shell.resize(1180, 780)
+    shell.onboarding.set_automatic(False)
+    client = Client(shell.data_dir, autostart=False)
+    def idle():
+        wait(app_v2, lambda: not shell.bridge.callbacks and not shell.page_transition.is_active())
+    before = client.state()
+    day = '2031-04-09'
+    shell.open_plan(day)
+    idle()
+    assert [b.text().removesuffix('  ·') for b in shell.direct_buttons.values()] == [
+        '每日复盘','每周回顾','全部任务','项目与课程','每周课表','日常习惯']
+    for button in shell.direct_buttons.values():
+        assert button.isVisibleTo(shell)
+        assert shell.nav_scroll.viewport().rect().contains(button.mapTo(shell.nav_scroll.viewport(),button.rect().center()))
+    shell.plan_page.review.click()
+    idle()
+    back = shell.context_actions['back']
+    assert shell.direct_buttons['daily'].isChecked() and '返回计划' in back.text()
+    shell.direct_buttons['tasks'].click()
+    idle()
+    assert shell.section == 'tasks' and shell.direct_buttons['tasks'].isChecked()
+    shell.tasks_page.quick_input.setText('尚未保存的输入')
+    shell.direct_buttons['projects'].click()
+    idle()
+    assert shell.section == 'projects' and '返回全部任务' in back.text()
+    shell.back_shortcut.activated.emit()
+    idle()
+    assert shell.section == 'tasks' and shell.tasks_page.quick_input.text() == '尚未保存的输入'
+    shell.tasks_page.quick_input.clear()
+    back.click()
+    idle()
+    assert shell.direct_buttons['daily'].isChecked() and shell.selected_date() == day
+    back.click()
+    idle()
+    assert shell.section == 'plan' and shell.selected_date() == day
+    shell.direct_buttons['weekly'].click()
+    idle()
+    assert shell.direct_buttons['weekly'].isChecked() and shell.selected_date() == day
+    shell.review_page.week_days.date_selected.emit('2031-04-08')
+    idle()
+    assert shell.direct_buttons['daily'].isChecked() and shell.selected_date() == '2031-04-08'
+    back.click()
+    idle()
+    assert shell.direct_buttons['weekly'].isChecked() and shell.selected_date() == day
+    back.click()
+    idle()
+    assert shell.section == 'plan'
+    shell.plan_page.follow.click()
+    idle()
+    assert shell.section == 'today' and shell.selected_date() == day
+    assert client.state()['revision'] == before['revision']
+
+
+def test_daily_chart_feedback_navigation_and_external_sync(app_v2, shell, tmp_path, monkeypatch):
+    client = Client(shell.data_dir, autostart=False)
+    shell.poll.stop()
+    shell.resize(1220, 820)
+    page = shell.today_page
+    day = '2031-04-09'
+    def idle():
+        wait(app_v2, lambda: not shell.bridge.callbacks and not shell.page_transition.is_active())
+    def selected(chart):
+        return next(b for b in chart.buttons if b.selected)
+    opened = []
+    monkeypatch.setattr(shell, 'manual_plan', opened.append)
+    shell.open_today(day)
+    idle()
+    assert page.manual_button.text() == '创建计划'
+    page.manual_button.click()
+    assert opened == [day]
+    assert selected(page.week_chart).value == '无计划'
+    for date, done in [('2031-04-07', 2), ('2031-04-08', 1), (day, 0)]:
+        tasks = [create(client, 'task', title) for title in ('复习课堂笔记', '完成两道练习题', '整理项目进展')]
+        client.command('create_plan', {'date': date, 'mode':'no_precise_time', 'blocks':[
+            {'target_id':t['id'], 'minutes':mins} for t,mins in zip(tasks,(20,30,15))]})
+        for task in tasks[:done]:
+            client.command('set_task_completion', {'target_id':task['id'], 'target_version':task['version'],
+                                                    'business_date':date, 'result':'done'})
+    shell.poll_changes()
+    idle()
+    assert page.week_chart.isVisible()
+    assert [b.value for b in page.week_chart.buttons[:3]] == ['2/3', '1/3', '0/3']
+    assert selected(page.week_chart).day == day
+    generation = page.generation
+    button = next(b for b in page.plan_box.findChildren(QPushButton) if b.isVisible() and b.text()=='完成')
+    started = time.perf_counter()
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    wait(app_v2, lambda: selected(page.week_chart).value=='1/3' and page.review_result['workload']['done']==1)
+    timing = {'feedback_ms':round((time.perf_counter()-started)*1000)}
+    idle()
+    assert page.generation == generation+1
+    assert '未反馈 2 项' in selected(page.week_chart).accessibleName()
+    assert page.displayed_snapshot == (client.epoch, client.state()['revision'])
+    # A poll for the already rendered save must not tear down the task list.
+    from management.gui import clock_snapshot
+    clock = clock_snapshot(shell._business_timezone)
+    shell._clock_minute = clock[1]
+    monkeypatch.setattr('management.gui.clock_snapshot', lambda zone: clock)
+    shell.poll_changes()
+    idle()
+    assert page.generation == generation+1
+    report = Path(os.environ.get('PERSONAL_MANAGEMENT_CHECK_REPORT_DIR', str(tmp_path)))
+    settle_visuals(app_v2, shell)
+    assert shell.grab().save(str(report/'daily-progress.png'))
+    shell.nav_buttons['plan'].click()
+    idle()
+    assert shell.plan_page.value['date'] == day and shell.context_actions['manual'].text() == '编辑计划'
+    assert sum(row.get('result')=='done' for row in shell.plan_page.value['items'])==1
+    assert '完成 1 / 3' in shell.plan_page.tasks_heading.text()
+    assert '已完成' in shell.plan_page.tasks.item(0).text()
+    assert shell.grab().save(str(report/'daily-plan.png'))
+    shell.plan_page.review.click()
+    idle()
+    assert shell.section == 'reviews' and shell.review_page.date_editor.date().toString('yyyy-MM-dd') == day
+    started = time.perf_counter()
+    shell.nav_buttons['progress'].click()
+    wait(app_v2,lambda: selected(shell.dashboard_page.week_chart).value=='1/3'
+         if shell.dashboard_page.week_chart.isVisible() else False)
+    timing['progress_ms'] = round((time.perf_counter()-started)*1000)
+    idle()
+    assert shell.grab().save(str(report/'weekly-progress.png'))
+    shell.dashboard_page.week_chart.buttons[1].click()
+    idle()
+    assert shell.section == 'today' and page.date_iso() == '2031-04-08'
+    page.week_chart.buttons[2].click()
+    idle()
+    assert page.date_iso() == day
+    client.state()
+    shell.poll.start()
+    started = time.perf_counter()
+    client.command('set_task_completion', {'target_id':tasks[1]['id'], 'target_version':tasks[1]['version'],
+                                            'business_date':day, 'result':'done'})
+    wait(app_v2, lambda: selected(page.week_chart).value=='2/3' and page.review_result['workload']['done']==2)
+    timing['external_ms'] = round((time.perf_counter()-started)*1000)
+    (report/'daily-feedback-timing.json').write_text(json.dumps(timing),'utf-8')
+    assert shell.poll.interval() <= 1000
+    assert len(client.query('list', type='feedback')['items']) == 5
 
 
 def test_today_plan_to_review_has_two_choices_and_no_duplicate_questionnaires(app_v2, shell):
@@ -1783,10 +1974,13 @@ def test_stage_a_today_default_warning_columns_and_existing_task_picker(app_v2, 
         assert page.warning_result['total'] >= 8 and len(page.warning_result['items']) == 5
         assert page._wide_columns
         left = page.action_column.mapTo(page.scroll.widget(), QPoint())
+        chart = page.week_chart.mapTo(page.scroll.widget(), QPoint())
         right = page.attention_box.mapTo(page.scroll.widget(), QPoint())
-        assert left.x() < right.x() and abs(left.y() - right.y()) <= 2
+        assert page.week_chart.isVisible() and left.x() < chart.x() and abs(left.y()-chart.y())<=2
+        assert right.x()==chart.x() and right.y() >= chart.y()+page.week_chart.height()
         shell.resize(1000, 900); settle_visuals(app_v2, shell)
         assert not page._wide_columns and not page.attention_box.isHidden()
+        assert page.week_chart.isVisible() and page.week_chart.mapTo(page.scroll.widget(), QPoint()).y() < page.action_column.mapTo(page.scroll.widget(), QPoint()).y()
         assert page.action_column.mapTo(page.scroll.widget(), QPoint()).y() < page.attention_box.mapTo(page.scroll.widget(), QPoint()).y()
         page.pick_button.click(); picker = page.dialogs[-1]
         wait(app_v2, lambda: not shell.bridge.callbacks)
