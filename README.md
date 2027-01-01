@@ -8,16 +8,16 @@
 
 ## Windows 正式版
 
-**[下载 1.9.0 安装程序（Windows x64）](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/download/v1.9.0/PersonalManagement-1.9.0-Setup-x64.exe)** · [SHA-256 校验文件](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/download/v1.9.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/tag/v1.9.0)
+**[下载 2.0.2 安装程序（Windows x64）](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/download/v2.0.2/PersonalManagement-2.0.2-Setup-x64.exe)** · [SHA-256 校验文件](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/download/v2.0.2/SHA256SUMS.txt) · [GitHub Release](https://github.com/flxBurnOut/IndividualTaskTrackingSystem/releases/tag/v2.0.2)
 
-1.9.0 在“今天”优先展示当天安排。“任务”可以直接录入、查找、编辑和加入今天。复盘页按行核对反馈，设置页分开展示增量备份、恢复演练与升级快照。[发布说明](docs/发布说明_1.9.0.md) · [使用说明](docs/使用说明.md)
+2.0.2 在“今天”和“计划”都能创建计划，七日完成图可直接进入当天明细。每日复盘和每周回顾从侧栏直达。[发布说明](docs/发布说明_2.0.2.md) · [使用说明](docs/使用说明.md)
 
 ## 安装与升级
 
 下载后可在文件所在目录运行以下 PowerShell 命令，将结果与 `SHA256SUMS.txt` 中的值核对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\PersonalManagement-1.9.0-Setup-x64.exe'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\PersonalManagement-2.0.2-Setup-x64.exe'
 ```
 
 运行安装程序后，从“个人事务管理”快捷方式启动。程序按当前 Windows 用户安装。已有数据的用户请先按下方说明退出旧版，再核对原数据目录。
@@ -27,7 +27,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\PersonalManagement-1.9.0-Setup-x6
 | 程序 | `%LOCALAPPDATA%\Programs\PersonalManagement` |
 | 业务数据 | `%LOCALAPPDATA%\PersonalManagement\data` |
 
-首次打开新目录会建立空数据空间，不附带课程、账号或示例个人记录。已有安装版升级时继承原数据目录，替换原程序；无法确认原空间时要求选择，不静默创建空库。便携版用户可选择原数据目录，无需重新导入。普通卸载保留业务数据。更新前用主窗口“更多 → 版本与更新 → 退出并准备更新”；后台有任务时会提示等待，文件被 Codex 接口占用时需在任务结束后暂时退出 Codex。1.0.x 首次升级仍需先退出其旧后台。
+首次打开新目录会建立空数据空间，不附带课程、账号或示例个人记录。已有安装版升级时继承原数据目录，替换原程序；无法确认原空间时要求选择，不静默创建空库。便携版用户可选择原数据目录，无需重新导入。普通卸载保留业务数据。更新前在“设置 → 版本与更新”点击“退出并准备更新”。旧版请从“更多”或“更多工具”进入；后台有任务时会提示等待，文件被 Codex 接口占用时需在任务结束后暂时退出 Codex。1.0.x 首次升级仍需先退出其旧后台。
 
 升级前可以选择是否创建纯数据库快照以及自动保留的份数。去重迁移逐份核对原件，并要求先完成外部备份与独立恢复演练。升级后分别核对 GUI、后台和 MCP 的实际版本。[使用说明](docs/使用说明.md)
 
@@ -37,7 +37,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\PersonalManagement-1.9.0-Setup-x6
 
 ## 可以做什么
 
-- 首次进入主页面和常用窗口时介绍功能，保留引导进度，随时从“更多 → 使用指南”重看。
+- 首次进入主页面和常用窗口时介绍功能，保留引导进度，随时从“设置 → 使用指南”重看。
 - 管理课程、项目、任务及归属；保留已完成记录，删除任务可撤销。
 - 手动安排每日计划，或核对 Codex 的计划候选后保存；保护固定日程与已经记录的结果。
 - 每日复盘、课程出勤、每周统计和补课补欠；未知信息不自动变成未完成。
@@ -58,7 +58,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\PersonalManagement-1.9.0-Setup-x6
 - [会话与原文件目录](docs/固定会话与原文件目录.md) 保留 v1.0.1 的资料布局说明。当前原件和备份操作见[使用说明](docs/使用说明.md#文件夹备份与恢复)。
 - [Codex 接口](docs/Codex接口与后台推理.md) 保留 v1.1.0 的接口说明。当前连接路径见[桌面连接维护](docs/开发与扩展.md#桌面连接维护)。
 - [开发与扩展](docs/开发与扩展.md)：源码运行、接口和发布检查。
-- [v1.9.0 发布说明](docs/发布说明_1.9.0.md) · [v1.8.1 发布说明](docs/发布说明_1.8.1.md)
+- [v2.0.2 发布说明](docs/发布说明_2.0.2.md) · [v1.9.0 发布说明](docs/发布说明_1.9.0.md) · [v1.8.1 发布说明](docs/发布说明_1.8.1.md)
 - [v1.2.0 发布说明](docs/发布说明_1.2.0.md)：新手引导、按面板记忆和编辑保护。
 - [v1.1.1 发布说明](docs/发布说明_1.1.1.md)：后台托盘、窗口复用和正常退出。
 - [v1.1.0 发布说明](docs/发布说明_1.1.0.md)：保留资料、版本核验和安全更新退出。
@@ -77,7 +77,7 @@ v1.0.0 沿用已冻结的功能，用户已完成日常使用体验验收并同�
 
 ## 从源码运行
 
-在已配置正式入口的本地项目中，双击[启动个人事务管理.vbs](启动个人事务管理.vbs)即可打开选定的正式版。Git 标签 `v1.9.0` 对应已发布安装包的构建源码。`Windows` 分支另含固定版本源码的启动与快捷方式维护支持。
+在已配置正式入口的本地项目中，双击[启动个人事务管理.vbs](启动个人事务管理.vbs)即可打开选定的正式版。Git 标签 `v2.0.2` 对应本次正式安装包的构建源码。
 
 需要 Python 3.12 或更高版本。在项目目录的 PowerShell 中执行：
 
